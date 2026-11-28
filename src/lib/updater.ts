@@ -2,7 +2,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
 const GITHUB_REPO = 'CJ-aezakmi/AZMI';
-const CURRENT_VERSION = '3.4.0';
+const CURRENT_VERSION = '3.4.1';
 
 /**
  * Числовой id репозитория. Адрес вида /repositories/{id} не зависит от имени
