@@ -46,6 +46,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
     proxyPort: '',
     proxyUsername: '',
     proxyPassword: '',
+    proxyChangeIpUrl: '',
     canvasNoise: true,
     webglNoise: true,
     audioNoise: true,
@@ -80,6 +81,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
         proxyPort: String(profile.proxy?.port || ''),
         proxyUsername: profile.proxy?.username || profile.proxy?.login || '',
         proxyPassword: profile.proxy?.password || '',
+        proxyChangeIpUrl: profile.proxy?.changeIpUrl || '',
         canvasNoise: profile.antidetect.canvasNoise,
         webglNoise: profile.antidetect.webglNoise,
         audioNoise: profile.antidetect.audioNoise,
@@ -108,6 +110,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
         proxyPort: '',
         proxyUsername: '',
         proxyPassword: '',
+        proxyChangeIpUrl: '',
         canvasNoise: true,
         webglNoise: true,
         audioNoise: true,
@@ -135,6 +138,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
           proxyPort: url.port,
           proxyUsername: url.username || '',
           proxyPassword: url.password || '',
+          proxyChangeIpUrl: '',
         };
       }
 
@@ -151,6 +155,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
           proxyPort: port,
           proxyUsername: username || '',
           proxyPassword: password || '',
+          proxyChangeIpUrl: '',
         };
       }
 
@@ -164,6 +169,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
           proxyPort: parts[1],
           proxyUsername: parts[2] || '',
           proxyPassword: parts[3] || '',
+          proxyChangeIpUrl: '',
         };
       }
 
@@ -176,6 +182,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
           proxyPort: parts[1],
           proxyUsername: '',
           proxyPassword: '',
+          proxyChangeIpUrl: '',
         };
       }
     } catch (error) {
@@ -214,6 +221,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
       proxyPort: String(proxy.port || ''),
       proxyUsername: proxy.username || proxy.login || '',
       proxyPassword: proxy.password || '',
+      proxyChangeIpUrl: proxy.changeIpUrl || '',
     };
 
     // Автоопределение будет выполнено launcher'ом при запуске профиля
@@ -251,6 +259,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
         port: String(formData.proxyPort || '').trim(),
         username: String(formData.proxyUsername || '').trim() || undefined,
         password: String(formData.proxyPassword || '').trim() || undefined,
+        changeIpUrl: String(formData.proxyChangeIpUrl || '').trim() || undefined,
       } : undefined,
       antidetect: {
         canvasNoise: formData.canvasNoise,
@@ -743,6 +752,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
                           proxyPort: '',
                           proxyUsername: '',
                           proxyPassword: '',
+                          proxyChangeIpUrl: '',
                         })
                       }
                     >

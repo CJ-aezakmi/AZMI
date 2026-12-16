@@ -792,6 +792,49 @@ async fn install_camoufox_release(
 mod camoufox_version_tests {
     use super::*;
 
+    /// Сеть + локальный прокси (scratchpad/local_proxy.cjs на 18080, логин tester / p@ss:w0rd):
+    /// запрос должен пройти через прокси с авторизацией и вернуть гео выходного IP
+    #[tokio::test]
+    #[ignore]
+    async fn checks_proxy_via_local_http_proxy() {
+        let input = ProxyCheckInput {
+            kind: Some("http".into()),
+            host: "127.0.0.1".into(),
+            port: serde_json::json!("18080"),
+            username: Some("tester".into()),
+            password: Some("p@ss:w0rd".into()),
+        };
+        assert_eq!(proxy_url_for(&input).unwrap(), "http://tester:p%40ss%3Aw0rd@127.0.0.1:18080");
+        let result = check_proxy(input).await.unwrap();
+        println!("{}", result);
+        assert_eq!(result["ok"], true, "{}", result);
+        assert!(result["countryCode"].as_str().map(|c| c.len() == 2).unwrap_or(false));
+        assert!(result["timezone"].as_str().map(|t| t.contains('/')).unwrap_or(false));
+
+        // Неверный пароль → прокси отвечает 407, проверка должна вернуть ok=false, а не упасть
+        let bad = ProxyCheckInput {
+            kind: Some("http".into()),
+            host: "127.0.0.1".into(),
+            port: serde_json::json!(18080),
+            username: Some("tester".into()),
+            password: Some("wrong".into()),
+        };
+        let r = check_proxy(bad).await.unwrap();
+        assert_eq!(r["ok"], false, "{}", r);
+    }
+
+    #[test]
+    fn socks5_proxy_url_uses_remote_dns() {
+        let input = ProxyCheckInput {
+            kind: Some("socks5".into()),
+            host: "1.2.3.4".into(),
+            port: serde_json::json!(1080),
+            username: None,
+            password: None,
+        };
+        assert_eq!(proxy_url_for(&input).unwrap(), "socks5h://1.2.3.4:1080");
+    }
+
     /// Сеть: последний релиз на GitHub и сборка для Windows x64 в нём
     #[tokio::test]
     #[ignore]
@@ -862,11 +905,12 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
-            println!("[STARTUP] AEZAKMI Pro v3.3.1");
+            println!("[STARTUP] AEZAKMI Pro v3.6.0");
             
             // Camoufox скачивается и обновляется через UI; при старте подчищаем
             // старые версии, если браузер сейчас не запущен
             schedule_camoufox_cleanup();
+            fit_main_window(app.handle());
             
             #[cfg(debug_assertions)]
             if let Some(window) = app.get_webview_window("main") {
@@ -900,7 +944,9 @@ pub fn run() {
             check_camoufox_update,
             download_camoufox,
             proxys_api_request,
-            psb_api_request
+            psb_api_request,
+            check_proxy,
+            fetch_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application")
@@ -1212,6 +1258,221 @@ async fn aezakmi_api_request(
     });
     println!("[API] {} {} → {}", method, path, status);
     Ok(serde_json::json!({ "status": status, "body": body }))
+}
+
+// ─── Проверка прокси ─────────────────────────────────────────────────
+// Запрос идёт ЧЕРЕЗ прокси, поэтому страна/город/часовой пояс берутся
+// по реальному выходному IP, а не по адресу шлюза провайдера (шлюзы часто
+// стоят в NL/DE, а выходные IP — в нужной стране).
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyCheckInput {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    host: String,
+    port: serde_json::Value,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+fn proxy_url_for(input: &ProxyCheckInput) -> Result<String, String> {
+    let kind = input.kind.clone().unwrap_or_else(|| "http".into()).to_lowercase();
+    let scheme = match kind.as_str() {
+        // socks5h — DNS резолвится на стороне прокси, как в браузере
+        "socks5" | "socks5h" | "socks" => "socks5h",
+        "socks4" | "socks4a" => return Err("Проверка SOCKS4 не поддерживается, используйте SOCKS5 или HTTP".into()),
+        _ => "http",
+    };
+    let port = match &input.port {
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::String(s) => s.trim().to_string(),
+        _ => String::new(),
+    };
+    if input.host.trim().is_empty() || port.is_empty() {
+        return Err("Не указан хост или порт прокси".into());
+    }
+    let auth = match (&input.username, &input.password) {
+        (Some(u), Some(p)) if !u.is_empty() => format!(
+            "{}:{}@",
+            urlencoding_encode(u),
+            urlencoding_encode(p)
+        ),
+        (Some(u), None) if !u.is_empty() => format!("{}@", urlencoding_encode(u)),
+        _ => String::new(),
+    };
+    Ok(format!("{}://{}{}:{}", scheme, auth, input.host.trim(), port))
+}
+
+/// Минимальное percent-encoding для логина/пароля в URL прокси
+fn urlencoding_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// Проверяет прокси и возвращает гео выходного IP:
+/// `{ ok, ip, country, countryCode, region, city, timezone, lat, lon, latencyMs, error }`
+#[tauri::command]
+async fn check_proxy(proxy: ProxyCheckInput) -> Result<serde_json::Value, String> {
+    let proxy_url = match proxy_url_for(&proxy) {
+        Ok(u) => u,
+        Err(e) => return Ok(serde_json::json!({ "ok": false, "error": e })),
+    };
+    let proxy_cfg = reqwest::Proxy::all(&proxy_url).map_err(|e| format!("Некорректный прокси: {}", e))?;
+    let client = reqwest::Client::builder()
+        .proxy(proxy_cfg)
+        .connect_timeout(std::time::Duration::from_secs(12))
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0")
+        .build()
+        .map_err(|e| format!("HTTP клиент: {}", e))?;
+
+    let started = std::time::Instant::now();
+
+    // Источник 1: ip-api.com (отдаёт гео сразу, без лимита по IP прокси проблем нет)
+    let primary = "http://ip-api.com/json/?fields=status,message,query,country,countryCode,regionName,city,timezone,lat,lon";
+    let mut last_error = String::new();
+    match client.get(primary).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(v) = resp.text().await.ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).ok_or(()) {
+                if v.get("status").and_then(|s| s.as_str()) == Some("success") {
+                    return Ok(serde_json::json!({
+                        "ok": true,
+                        "ip": v.get("query"),
+                        "country": v.get("country"),
+                        "countryCode": v.get("countryCode"),
+                        "region": v.get("regionName"),
+                        "city": v.get("city"),
+                        "timezone": v.get("timezone"),
+                        "lat": v.get("lat"),
+                        "lon": v.get("lon"),
+                        "latencyMs": started.elapsed().as_millis() as u64,
+                        "source": "ip-api",
+                    }));
+                }
+                last_error = v.get("message").and_then(|m| m.as_str()).unwrap_or("ip-api: fail").to_string();
+            }
+        }
+        Ok(resp) => last_error = format!("ip-api HTTP {}", resp.status()),
+        Err(e) => last_error = format!("{}", e),
+    }
+
+    // Источник 2: ipwho.is (https)
+    match client.get("https://ipwho.is/").send().await {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(v) = resp.text().await.ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).ok_or(()) {
+                if v.get("success").and_then(|s| s.as_bool()) != Some(false) && v.get("ip").is_some() {
+                    return Ok(serde_json::json!({
+                        "ok": true,
+                        "ip": v.get("ip"),
+                        "country": v.get("country"),
+                        "countryCode": v.get("country_code"),
+                        "region": v.get("region"),
+                        "city": v.get("city"),
+                        "timezone": v.pointer("/timezone/id"),
+                        "lat": v.get("latitude"),
+                        "lon": v.get("longitude"),
+                        "latencyMs": started.elapsed().as_millis() as u64,
+                        "source": "ipwho",
+                    }));
+                }
+            }
+        }
+        Ok(resp) => last_error = format!("{}; ipwho HTTP {}", last_error, resp.status()),
+        Err(e) => last_error = format!("{}; {}", last_error, e),
+    }
+
+    // Источник 3: только IP (ipify), гео — отдельным запросом без прокси
+    match client.get("https://api.ipify.org?format=json").send().await {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(v) = resp.text().await.ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).ok_or(()) {
+                if let Some(ip) = v.get("ip").and_then(|s| s.as_str()) {
+                    let latency = started.elapsed().as_millis() as u64;
+                    let direct = reqwest::Client::builder()
+                        .timeout(std::time::Duration::from_secs(10))
+                        .build()
+                        .ok();
+                    if let Some(direct) = direct {
+                        let url = format!("http://ip-api.com/json/{}?fields=status,country,countryCode,regionName,city,timezone,lat,lon", ip);
+                        if let Ok(g) = direct.get(&url).send().await {
+                            if let Ok(gv) = g.text().await.ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).ok_or(()) {
+                                if gv.get("status").and_then(|s| s.as_str()) == Some("success") {
+                                    return Ok(serde_json::json!({
+                                        "ok": true, "ip": ip,
+                                        "country": gv.get("country"), "countryCode": gv.get("countryCode"),
+                                        "region": gv.get("regionName"), "city": gv.get("city"),
+                                        "timezone": gv.get("timezone"), "lat": gv.get("lat"), "lon": gv.get("lon"),
+                                        "latencyMs": latency, "source": "ipify+ip-api",
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                    return Ok(serde_json::json!({ "ok": true, "ip": ip, "latencyMs": latency, "source": "ipify" }));
+                }
+            }
+        }
+        Ok(resp) => last_error = format!("{}; ipify HTTP {}", last_error, resp.status()),
+        Err(e) => last_error = format!("{}; {}", last_error, e),
+    }
+
+    Ok(serde_json::json!({
+        "ok": false,
+        "error": if last_error.is_empty() { "Прокси не отвечает".to_string() } else { last_error },
+        "latencyMs": started.elapsed().as_millis() as u64,
+    }))
+}
+
+/// GET-запрос по произвольной ссылке без прокси (смена IP у мобильных прокси:
+/// SX.org, iProxy, MobileProxy — провайдер ротирует IP по обращению к URL).
+/// Возвращает `{status, body}`; ошибкой считается только отсутствие связи.
+#[tauri::command]
+async fn fetch_url(url: String) -> Result<serde_json::Value, String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("Ссылка должна начинаться с http:// или https://".into());
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent("AEZAKMI/3.6")
+        .build()
+        .map_err(|e| format!("HTTP клиент: {}", e))?;
+    let response = client.get(&url).send().await.map_err(|e| format!("Нет связи: {}", e))?;
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    let body: String = text.chars().take(4000).collect();
+    Ok(serde_json::json!({ "status": status, "body": body }))
+}
+
+/// Подгоняет окно под рабочую область монитора: на ноутбуках с масштабом 125–150%
+/// окно 1280×820 не влезало по высоте, и нижняя часть интерфейса оказывалась за панелью задач.
+fn fit_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    let Ok(Some(monitor)) = window.current_monitor() else { return };
+    let scale = monitor.scale_factor();
+    let work = monitor.work_area();
+    let avail_w = work.size.width as f64 / scale;
+    let avail_h = work.size.height as f64 / scale;
+    let Ok(size) = window.outer_size() else { return };
+    let cur_w = size.width as f64 / scale;
+    let cur_h = size.height as f64 / scale;
+    // Оставляем небольшой отступ, чтобы рамка окна не упиралась в край
+    let target_w = cur_w.min(avail_w - 16.0).max(900.0);
+    let target_h = cur_h.min(avail_h - 16.0).max(600.0);
+    if (target_w - cur_w).abs() > 1.0 || (target_h - cur_h).abs() > 1.0 {
+        let _ = window.set_size(tauri::LogicalSize::new(target_w, target_h));
+    }
+    let _ = window.center();
+    println!(
+        "[STARTUP] Окно {}×{} (доступно {}×{}, масштаб {:.2})",
+        target_w as i32, target_h as i32, avail_w as i32, avail_h as i32, scale
+    );
 }
 
 /// Стабильный идентификатор устройства для привязки ключа: случайная строка,

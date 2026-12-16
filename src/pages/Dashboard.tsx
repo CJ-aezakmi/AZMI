@@ -21,14 +21,14 @@ import { toast } from 'sonner';
 import { Profile, Proxy, BrowserEngine, CookieEntry } from '@/types';
 import { launchProfile } from '@/lib/launchProfile';
 import { safeConfirm, safePrompt } from '@/lib/safeDialog';
-import { checkForUpdates, downloadUpdate, installUpdate, UpdateInfo, setLastUpdateCheck, isAutoUpdateEnabled, setAutoUpdateEnabled, getCurrentVersion } from '@/lib/updater';
+import { checkForUpdates, downloadUpdate, installUpdate, UpdateInfo, setLastUpdateCheck, getCurrentVersion } from '@/lib/updater';
+import { getGate, setGate, retryGate, UPDATE_GATE_EVENT } from '@/lib/updateGate';
+import { checkProxy } from '@/lib/proxyCheck';
+import { changeProxyIp, findChangeIpUrl } from '@/lib/changeIp';
 import {
   getCamoufoxStatus,
   checkCamoufoxUpdate,
   downloadCamoufox as downloadCamoufoxCmd,
-  isCamoufoxAutoUpdateEnabled,
-  setCamoufoxAutoUpdateEnabled,
-  shouldCheckCamoufoxUpdate,
   markCamoufoxUpdateCheck,
   type CamoufoxUpdateInfo,
 } from '@/lib/camoufox';
@@ -84,9 +84,15 @@ const Dashboard = () => {
   const [camoufoxUpdate, setCamoufoxUpdate] = useState<CamoufoxUpdateInfo | null>(null);
   /** install — первая установка с блокирующим оверлеем; update — фоновое обновление, профили можно запускать */
   const [camoufoxMode, setCamoufoxMode] = useState<'install' | 'update'>('install');
-  const [camoufoxAutoUpdate, setCamoufoxAutoUpdate] = useState(isCamoufoxAutoUpdateEnabled);
   const [camoufoxChecking, setCamoufoxChecking] = useState(false);
-  const [appAutoUpdate, setAppAutoUpdate] = useState(isAutoUpdateEnabled);
+  // Шлюз обязательных обновлений: пока что-то качается/не установлено — профили не запускаются
+  const [gate, setGateState] = useState(getGate);
+  useEffect(() => {
+    const onGate = () => setGateState(getGate());
+    window.addEventListener(UPDATE_GATE_EVENT, onGate);
+    return () => window.removeEventListener(UPDATE_GATE_EVENT, onGate);
+  }, []);
+  const [changingIpFor, setChangingIpFor] = useState<string | null>(null);
   const [funPhraseIndex, setFunPhraseIndex] = useState(0);
 
   // Лицензия и синхронизация между устройствами
@@ -149,17 +155,22 @@ const Dashboard = () => {
     };
     syncLoaded.current = true;
 
-    // Проверяем установлен ли Camoufox и нет ли новой версии
+    // Camoufox проверяется при КАЖДОМ запуске: не установлен — ставим, устарел — обновляем.
+    // До завершения запуск профилей заблокирован (updateGate).
     (async () => {
       try {
         const status = await getCamoufoxStatus();
         setCamoufoxInstalled(status.installed);
         setCamoufoxVersion(status.version);
-        if (status.installed && isCamoufoxAutoUpdateEnabled() && shouldCheckCamoufoxUpdate()) {
+        if (!status.installed) {
+          setGate('camoufox', { blocked: true, reason: t('camoufox.gateNotInstalled') });
+          startCamoufoxDownload('install');
+        } else {
           runCamoufoxUpdateCheck(false);
         }
       } catch {
         setCamoufoxInstalled(false);
+        setGate('camoufox', { blocked: true, reason: t('camoufox.gateNotInstalled'), retryable: true });
       }
     })();
   }, []);
@@ -341,12 +352,18 @@ const Dashboard = () => {
     setCamoufoxMode(mode);
     setCamoufoxDownloading(true);
     setCamoufoxProgress({ stage: 'download', percent: 0, message: t('profiles.downloading'), version });
+    setGate('camoufox', {
+      blocked: true,
+      reason: mode === 'update' ? t('camoufox.gateUpdating', { version: version || '' }) : t('camoufox.gateNotInstalled'),
+      progress: 0,
+    });
     try {
       await downloadCamoufoxCmd(version);
       const status = await getCamoufoxStatus();
       setCamoufoxInstalled(status.installed);
       setCamoufoxVersion(status.version);
       setCamoufoxUpdate(null);
+      setGate('camoufox', { blocked: !status.installed, reason: status.installed ? '' : t('camoufox.gateNotInstalled'), retryable: !status.installed });
       if (mode === 'update') {
         toast.success(t('camoufox.updated', { version: status.version || '' }));
       }
@@ -354,12 +371,20 @@ const Dashboard = () => {
       toast.error(mode === 'update' ? t('camoufox.updateError') : t('camoufox.installError'), {
         description: err?.message || String(err),
       });
+      setGate('camoufox', { blocked: true, reason: t('camoufox.gateFailed'), retryable: true });
     } finally {
       setCamoufoxDownloading(false);
     }
   };
 
   const handleDownloadCamoufox = () => startCamoufoxDownload('install');
+
+  // Повтор для шлюза обновлений (кнопка в баннере)
+  const retryCamoufox = () => {
+    if (camoufoxDownloading) return;
+    if (!camoufoxInstalled) startCamoufoxDownload('install');
+    else runCamoufoxUpdateCheck(false);
+  };
 
   // Проверка новой версии Camoufox на GitHub; при автообновлении сразу качаем в фоне
   const runCamoufoxUpdateCheck = async (manual: boolean) => {
@@ -369,14 +394,16 @@ const Dashboard = () => {
       markCamoufoxUpdateCheck();
       setCamoufoxUpdate(info);
       if (info.updateAvailable) {
-        if (manual || isCamoufoxAutoUpdateEnabled()) {
-          toast.info(t('camoufox.updateStarting', { version: info.latestVersion, size: String(info.sizeMb) }));
-          await startCamoufoxDownload('update', info.latestVersion);
-        }
-      } else if (manual) {
-        toast.success(t('camoufox.upToDate', { version: info.latestVersion }));
+        // Обновление обязательное: качаем сразу, профили — после установки
+        toast.info(t('camoufox.updateStarting', { version: info.latestVersion, size: String(info.sizeMb) }));
+        await startCamoufoxDownload('update', info.latestVersion);
+      } else {
+        setGate('camoufox', { blocked: false });
+        if (manual) toast.success(t('camoufox.upToDate', { version: info.latestVersion }));
       }
     } catch (err: any) {
+      // Нет связи с зеркалом/GitHub — работаем на установленной версии, не блокируем
+      setGate('camoufox', { blocked: false });
       if (manual) {
         toast.error(t('camoufox.updateCheckFailed'), { description: err?.message || String(err) });
       }
@@ -394,14 +421,16 @@ const Dashboard = () => {
     const profile = profiles.find(p => p.id === profileId);
     if (!profile) return;
 
-    // Проверяем Camoufox
+    // Обязательные обновления: пока Camoufox/приложение не актуальны — запуск запрещён
+    const currentGate = getGate();
+    if (currentGate.blocked) {
+      toast.error(t('updateGate.blockedTitle'), { description: currentGate.reasons.join(' · ') });
+      return;
+    }
     if (!camoufoxInstalled) {
-      toast.info(t('camoufox.installingToast'), {
-        description: t('camoufox.installingDescription')
-      });
-      await handleDownloadCamoufox();
-      // После скачивания запускаем профиль
-      toast.info(t('profiles.launchingProfile', { name: profile.name }));
+      toast.info(t('camoufox.installingToast'), { description: t('camoufox.installingDescription') });
+      if (!camoufoxDownloading) startCamoufoxDownload('install');
+      return;
     }
 
     toast.info(t('profiles.launchingProfile', { name: profile.name }), {
@@ -489,8 +518,72 @@ const Dashboard = () => {
 
   // Запуск выбранных
   const handleLaunchSelected = () => {
+    const currentGate = getGate();
+    if (currentGate.blocked) {
+      toast.error(t('updateGate.blockedTitle'), { description: currentGate.reasons.join(' · ') });
+      return;
+    }
     selectedProfiles.forEach(id => handleLaunchProfile(id));
     toast.success(t('profiles.launchedCount', { count: selectedProfiles.size }));
+  };
+
+  // Смена IP по ссылке провайдера (мобильные прокси) + повторная проверка выходного IP
+  const handleChangeIp = async (profile: Profile) => {
+    const url = findChangeIpUrl(profile, proxies);
+    if (!url || !profile.proxy) return;
+    const key = profile.id;
+    setChangingIpFor(key);
+    const toastId = toast.loading(t('proxies.changingIp'));
+    try {
+      const result = await changeProxyIp(url, profile.proxy);
+      if (!result.ok) {
+        toast.error(t('proxies.ipChangeFailed'), { id: toastId, description: result.message });
+        return;
+      }
+      const geo = result.check;
+      const where = geo?.ok ? [geo.country, geo.city].filter(Boolean).join(', ') : '';
+      toast.success(t('proxies.ipChanged'), {
+        id: toastId,
+        description: geo?.ok ? `IP ${geo.ip}${where ? ` — ${where}` : ''}` : result.message,
+      });
+      // Обновляем карточку прокси в списке (флаг, IP, время смены)
+      if (geo?.ok) {
+        const matchKey = (p: Proxy) => p.host === profile.proxy!.host && String(p.port) === String(profile.proxy!.port) && (p.username || p.login || '') === (profile.proxy!.username || profile.proxy!.login || '');
+        const updated = proxies.map(p => matchKey(p) ? {
+          ...p,
+          status: 'working' as const,
+          lastIpChange: new Date().toISOString(),
+          metadata: { ...p.metadata, country: geo.country, countryCode: geo.countryCode, city: geo.city, exitIp: geo.ip, timezone: geo.timezone, checkedAt: new Date().toISOString() },
+        } : p);
+        saveProxies(updated);
+      }
+    } finally {
+      setChangingIpFor(null);
+    }
+  };
+
+  const handleChangeIpForProxy = async (index: number) => {
+    const proxy = proxies[index];
+    if (!proxy.changeIpUrl) return;
+    const toastId = toast.loading(t('proxies.changingIp'));
+    const result = await changeProxyIp(proxy.changeIpUrl, proxy);
+    if (!result.ok) {
+      toast.error(t('proxies.ipChangeFailed'), { id: toastId, description: result.message });
+      return;
+    }
+    const geo = result.check;
+    toast.success(t('proxies.ipChanged'), {
+      id: toastId,
+      description: geo?.ok ? `IP ${geo.ip} — ${[geo.country, geo.city].filter(Boolean).join(', ')}` : result.message,
+    });
+    const updated = [...proxies];
+    updated[index] = {
+      ...proxy,
+      status: geo?.ok ? 'working' : proxy.status,
+      lastIpChange: new Date().toISOString(),
+      metadata: geo?.ok ? { ...proxy.metadata, country: geo.country, countryCode: geo.countryCode, city: geo.city, exitIp: geo.ip, timezone: geo.timezone, checkedAt: new Date().toISOString() } : proxy.metadata,
+    };
+    saveProxies(updated);
   };
 
   // Удаление выбранных
@@ -596,21 +689,36 @@ const Dashboard = () => {
   // Тест прокси
   const handleTestProxy = async (index: number) => {
     const proxy = proxies[index];
-    toast.info(t('proxies.testing', { host: proxy.host, port: proxy.port }));
+    const toastId = toast.loading(t('proxies.testing', { host: proxy.host, port: String(proxy.port) }));
 
-    // Симуляция проверки
-    setTimeout(() => {
-      const updatedProxies = [...proxies];
-      const isWorking = Math.random() > 0.3; // 70% шанс что работает
-      updatedProxies[index] = { ...proxy, status: isWorking ? 'working' : 'failed' };
+    // Реальная проверка: запрос идёт через прокси, гео — по выходному IP
+    const result = await checkProxy(proxy, { force: true });
+    const updatedProxies = [...proxies];
+    if (result.ok) {
+      const cc = (result.countryCode || '').toLowerCase();
+      updatedProxies[index] = {
+        ...proxy,
+        status: 'working',
+        metadata: {
+          ...proxy.metadata,
+          country: result.country || proxy.metadata?.country,
+          countryCode: cc || proxy.metadata?.countryCode,
+          city: result.city || proxy.metadata?.city,
+          exitIp: result.ip,
+          timezone: result.timezone,
+          checkedAt: new Date().toISOString(),
+        },
+      };
       saveProxies(updatedProxies);
-
-      if (isWorking) {
-        toast.success(t('proxies.testWorking', { host: proxy.host, port: proxy.port }));
-      } else {
-        toast.error(t('proxies.testFailed', { host: proxy.host, port: proxy.port }));
-      }
-    }, 1500);
+      toast.success(t('proxies.testWorking', { host: proxy.host, port: String(proxy.port) }), {
+        id: toastId,
+        description: `IP ${result.ip} — ${[result.country, result.city].filter(Boolean).join(', ')} · ${result.latencyMs ?? '?'} ms`,
+      });
+    } else {
+      updatedProxies[index] = { ...proxy, status: 'failed' };
+      saveProxies(updatedProxies);
+      toast.error(t('proxies.testFailed', { host: proxy.host, port: String(proxy.port) }), { id: toastId, description: result.error });
+    }
   };
 
   // Добавление папки
@@ -808,6 +916,7 @@ const Dashboard = () => {
         <div className="fixed top-0 left-0 right-0 z-[90] bg-gray-900 text-white py-1.5 px-4 flex items-center gap-3 text-sm">
           <span>🦊</span>
           <span>{t('camoufox.updatingBanner', { version: camoufoxProgress.version || camoufoxUpdate?.latestVersion || '' })}</span>
+          <span className="text-xs text-gray-400">· {t('updater.launchBlocked')}</span>
           <div className="flex-1 max-w-xs bg-gray-700 rounded-full h-1.5 overflow-hidden">
             <div className="h-1.5 bg-orange-500 transition-all duration-500" style={{ width: `${camoufoxProgress.percent}%` }} />
           </div>
@@ -817,6 +926,16 @@ const Dashboard = () => {
           ) : camoufoxProgress.speed ? (
             <span className="text-xs text-gray-400 font-mono">{camoufoxProgress.speed}</span>
           ) : null}
+        </div>
+      )}
+
+      {/* Скачивание Camoufox упало — предлагаем повторить, запуск профилей заблокирован */}
+      {gate.entries.camoufox.blocked && gate.entries.camoufox.retryable && !camoufoxDownloading && camoufoxInstalled !== false && (
+        <div className="fixed top-0 left-0 right-0 z-[90] bg-red-600 text-white py-2 px-4 flex items-center justify-center gap-3">
+          <span className="text-sm font-medium">{gate.entries.camoufox.reason} · {t('updater.launchBlocked')}</span>
+          <Button size="sm" variant="secondary" onClick={retryCamoufox} className="h-7 text-xs">
+            <RefreshCw className="w-3 h-3 mr-1" /> {t('statusBar.retry')}
+          </Button>
         </div>
       )}
 
@@ -1033,11 +1152,24 @@ const Dashboard = () => {
                           size="sm"
                           className="w-full"
                           onClick={() => handleLaunchProfile(profile.id)}
-                          disabled={camoufoxDownloading && camoufoxMode === 'install'}
+                          disabled={gate.blocked || camoufoxDownloading}
+                          title={gate.blocked ? gate.reasons.join(' · ') : undefined}
                         >
                           <Play className="w-4 h-4 mr-1" />
-                          {camoufoxDownloading && camoufoxMode === 'install' ? t('profiles.downloading') : t('profiles.launchFox')}
+                          {camoufoxDownloading ? t('profiles.downloading') : gate.blocked ? t('updateGate.waiting') : t('profiles.launchFox')}
                         </Button>
+                        {findChangeIpUrl(profile, proxies) && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="w-full border-amber-300 text-amber-700 hover:bg-amber-50"
+                            disabled={changingIpFor === profile.id}
+                            onClick={() => handleChangeIp(profile)}
+                          >
+                            <RefreshCw className={`w-4 h-4 mr-1 ${changingIpFor === profile.id ? 'animate-spin' : ''}`} />
+                            {changingIpFor === profile.id ? t('proxies.changingIp') : t('proxies.changeIp')}
+                          </Button>
+                        )}
                         <div className="flex gap-2">
                           {remoteCfg.features.cookieBot && (
                             <Button
@@ -1305,9 +1437,17 @@ const Dashboard = () => {
                         </div>
                         <div className="text-sm text-gray-600">
                           {proxy.username ? `${proxy.username}:***` : t('common.noAuth')}
+                          {proxy.metadata?.exitIp && (
+                            <span className="ml-2 text-xs text-gray-500">· {t('proxies.exitIp')}: <span className="font-mono">{proxy.metadata.exitIp}</span></span>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
+                        {proxy.changeIpUrl && (
+                          <Button size="sm" variant="outline" className="border-amber-300 text-amber-700 hover:bg-amber-50" onClick={() => handleChangeIpForProxy(index)}>
+                            <RefreshCw className="w-4 h-4 mr-1" /> {t('proxies.changeIp')}
+                          </Button>
+                        )}
                         <Badge variant={proxy.status === 'working' ? 'default' : proxy.status === 'failed' ? 'destructive' : 'secondary'}>
                           {proxy.status === 'working' ? t('proxies.working') : proxy.status === 'failed' ? t('proxies.failed') : t('proxies.unchecked')}
                         </Badge>
@@ -1454,15 +1594,9 @@ const Dashboard = () => {
                       onCheckedChange={(v) => localStorage.setItem('aezakmi_tray', String(v))}
                     />
                   </div>
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="font-medium">{t('settings.autoUpdate')}</p>
-                      <p className="text-sm text-gray-600">{t('settings.autoUpdateDesc')}</p>
-                    </div>
-                    <Checkbox
-                      checked={appAutoUpdate}
-                      onCheckedChange={(v) => { const on = v === true; setAppAutoUpdate(on); setAutoUpdateEnabled(on); }}
-                    />
+                  <div>
+                    <p className="font-medium">{t('settings.autoUpdate')}</p>
+                    <p className="text-sm text-gray-600">{t('settings.autoUpdateDesc')}</p>
                   </div>
                 </CardContent>
               </Card>
@@ -1524,15 +1658,9 @@ const Dashboard = () => {
                       </p>
                     )}
                   </div>
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="font-medium">{t('camoufox.autoUpdate')}</p>
-                      <p className="text-sm text-gray-600">{t('camoufox.autoUpdateDesc')}</p>
-                    </div>
-                    <Checkbox
-                      checked={camoufoxAutoUpdate}
-                      onCheckedChange={(v) => { const on = v === true; setCamoufoxAutoUpdate(on); setCamoufoxAutoUpdateEnabled(on); }}
-                    />
+                  <div>
+                    <p className="font-medium">{t('camoufox.autoUpdate')}</p>
+                    <p className="text-sm text-gray-600">{t('camoufox.autoUpdateDesc')}</p>
                   </div>
                   <Button
                     variant="outline"

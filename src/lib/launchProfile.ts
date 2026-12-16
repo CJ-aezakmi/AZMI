@@ -1,7 +1,7 @@
 // src/lib/launchProfile.ts — УЛУЧШЕННАЯ ВЕРСИЯ С РАСШИРЕННЫМ АНТИДЕТЕКТОМ
 import { invoke } from '@tauri-apps/api/core';
 import type { Profile, LaunchConfig, SavedCard } from '@/types';
-import { getTimezoneAndLanguageFromProxy } from './geoip';
+import { checkProxy, localeForCountry, type ProxyCheckResult } from './proxyCheck';
 
 /**
  * Загрузка сохранённых карт из localStorage (чеклист → инструменты)
@@ -68,6 +68,9 @@ export async function launchProfile(profile: Profile) {
 
     // Формируем данные прокси
     let proxyData = undefined;
+    // Гео выходного IP: язык, часовой пояс, WebRTC и геолокация подгоняются под него,
+    // иначе профиль с московской таймзоной и немецким IP — готовый повод для капчи.
+    let proxyGeo: ProxyCheckResult | null = null;
     if (profile.proxy?.enabled && profile.proxy.host && profile.proxy.port) {
       const proxyHost = profile.proxy.host.trim();
       const proxyPort = String(profile.proxy.port).trim();
@@ -81,6 +84,11 @@ export async function launchProfile(profile: Profile) {
         username: username || undefined,
         password: password || undefined,
       };
+
+      proxyGeo = await checkProxy({ type: proxyType, host: proxyHost, port: proxyPort, username, password }, { force: true });
+      if (!proxyGeo.ok) {
+        throw new Error(`proxy: ${proxyGeo.error || 'прокси не отвечает'}`);
+      }
     }
 
     // Формируем экран
@@ -116,8 +124,8 @@ export async function launchProfile(profile: Profile) {
         replaceLocalIP: profile.antidetect.webrtc?.replaceLocalIP ?? true,
       },
       fonts: profile.antidetect.fonts || {},
-      // Дополнительные параметры
-      hardwareConcurrency: profile.antidetect.hardwareConcurrency || 8,
+      // Дополнительные параметры (число ядер без явного значения выбирает и запоминает лаунчер)
+      hardwareConcurrency: profile.antidetect.hardwareConcurrency || undefined,
       deviceMemory: profile.antidetect.deviceMemory || 8,
       hideAutomation: profile.antidetect.hideAutomation ?? true,
       spoofPlugins: profile.antidetect.spoofPlugins ?? true,
@@ -147,9 +155,14 @@ export async function launchProfile(profile: Profile) {
       antidetect: antidetectConfig,
       os: profile.os || 'windows',
       mobileEmulation: mobileEmulationData,
-      locale: profile.language || 'ru-RU', // Базовое значение, будет обновлено в launcher
-      timezoneId: profile.timezone || 'Europe/Moscow', // Базовое значение, будет обновлено в launcher
-      autoDetectLocale: !!proxyData, // Флаг для автоопределения по реальному IP
+      // С прокси язык и часовой пояс берутся по выходному IP (в форме профиля они помечены «автоопределение»)
+      locale: proxyGeo?.ok && proxyGeo.countryCode
+        ? localeForCountry(proxyGeo.countryCode, profile.language || 'en-US')
+        : (profile.language || 'ru-RU'),
+      timezoneId: proxyGeo?.ok && proxyGeo.timezone ? proxyGeo.timezone : (profile.timezone || 'Europe/Moscow'),
+      autoDetectLocale: !!proxyData,
+      proxyExitIp: proxyGeo?.ok ? proxyGeo.ip : undefined,
+      proxyGeo: proxyGeo?.ok ? { lat: proxyGeo.lat, lon: proxyGeo.lon, countryCode: proxyGeo.countryCode, city: proxyGeo.city } : undefined,
       cookies: profile.cookies, // Импортированные cookies
       savedCards: loadSavedCards(), // Карты из инструментов для автозаполнения
     };
@@ -173,7 +186,9 @@ export async function launchProfile(profile: Profile) {
     // Детальная обработка ошибок
     let errorMessage = 'Неизвестная ошибка';
 
-    if (err.message?.includes('proxy')) {
+    if (err.message?.startsWith('proxy:')) {
+      errorMessage = `Прокси не отвечает — профиль не запущен, чтобы не раскрыть реальный IP. ${err.message.slice(6).trim()}`;
+    } else if (err.message?.includes('proxy')) {
       errorMessage = 'Ошибка подключения к прокси. Проверьте настройки прокси.';
     } else if (err.message?.includes('timeout')) {
       errorMessage = 'Превышено время ожидания запуска браузера.';

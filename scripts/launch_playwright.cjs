@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ═══════════════════════════════════════════════════════════════════════
-// AEZAKMI Antidetect Browser Launcher v4.1.0
+// AEZAKMI Antidetect Browser Launcher v4.2.0
 // Engine: Camoufox (native antidetect Firefox fork)
 // Usage: node scripts/launch_playwright.cjs --payload=<base64-json>
 // ═══════════════════════════════════════════════════════════════════════
@@ -312,29 +312,121 @@ function pickWeightedScreen() {
   return { width: 1920, height: 1080 };
 }
 
-// WebGL vendor/renderer pairs (realistic for Windows)
+// WebGL vendor/renderer — ТОЛЬКО строки, которые реальный Firefox отдаёт после
+// санитизации WEBGL_debug_renderer_info (суффикс ", or similar", без ", D3D11").
+// Частоты — из статистики реальных отпечатков Firefox (fpgen), Chrome-подобные
+// строки вроде "RTX 3060 ..., D3D11" Firefox не выдаёт никогда — это признак подмены.
 const WEBGL_PRESETS_WIN = [
-  { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) UHD Graphics 770 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 1650 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, AMD Radeon RX 580 Series Direct3D11 vs_5_0 ps_5_0, D3D11)' },
-  { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, AMD Radeon(TM) Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)' },
+  { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 980 Direct3D11 vs_5_0 ps_5_0), or similar', weight: 120 },
+  { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) HD Graphics Direct3D11 vs_5_0 ps_5_0), or similar', weight: 111 },
+  { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) HD Graphics 400 Direct3D11 vs_5_0 ps_5_0), or similar', weight: 62 },
+  { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, Radeon HD 3200 Graphics Direct3D11 vs_5_0 ps_5_0), or similar', weight: 40 },
+  { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, Radeon R9 200 Series Direct3D11 vs_5_0 ps_5_0), or similar', weight: 31 },
+  { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce GTX 480 Direct3D11 vs_5_0 ps_5_0), or similar', weight: 9 },
+  { vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Intel, Intel(R) Arc(TM) A750 Graphics Direct3D11 vs_5_0 ps_5_0), or similar', weight: 5 },
+  { vendor: 'Google Inc. (NVIDIA)', renderer: 'ANGLE (NVIDIA, NVIDIA GeForce 8800 GTX Direct3D11 vs_5_0 ps_5_0), or similar', weight: 3 },
+  { vendor: 'Google Inc. (AMD)', renderer: 'ANGLE (AMD, Radeon HD 5850 Direct3D11 vs_5_0 ps_5_0), or similar', weight: 2 },
 ];
 
 const WEBGL_PRESETS_MAC = [
-  { vendor: 'Apple', renderer: 'Apple M1' },
-  { vendor: 'Apple', renderer: 'Apple M2' },
-  { vendor: 'Apple', renderer: 'Apple M3' },
-  { vendor: 'Intel Inc.', renderer: 'Intel Iris Plus Graphics 640' },
-  { vendor: 'Intel Inc.', renderer: 'Intel(R) UHD Graphics 630' },
+  { vendor: 'Apple', renderer: 'Apple M1, or similar', weight: 101 },
+  { vendor: 'Intel Inc.', renderer: 'Intel(R) HD Graphics 400, or similar', weight: 11 },
+  { vendor: 'ATI Technologies Inc.', renderer: 'Radeon R9 200 Series, or similar', weight: 4 },
+  { vendor: 'Intel Inc.', renderer: 'Intel(R) HD Graphics, or similar', weight: 2 },
 ];
 
+const WEBGL_PRESETS_LINUX = [
+  { vendor: 'Intel', renderer: 'Intel(R) HD Graphics, or similar', weight: 29 },
+  { vendor: 'Intel', renderer: 'Intel(R) HD Graphics 400, or similar', weight: 21 },
+  { vendor: 'NVIDIA Corporation', renderer: 'NVIDIA GeForce GTX 980, or similar', weight: 20 },
+  { vendor: 'AMD', renderer: 'Radeon R9 200 Series, or similar', weight: 12 },
+  { vendor: 'AMD', renderer: 'Radeon HD 3200 Graphics, or similar', weight: 11 },
+];
+
+// navigator.hardwareConcurrency по той же статистике
+const CORES_PRESETS = {
+  windows: [[16, 154], [12, 102], [8, 76], [4, 37], [2, 21], [6, 7]],
+  macos: [[8, 37], [10, 32], [12, 22], [4, 6], [6, 4]],
+  linux: [[8, 37], [16, 34], [4, 20], [12, 19], [2, 8]],
+};
+
+function pickWeighted(items, weightOf) {
+  const total = items.reduce((sum, it) => sum + weightOf(it), 0);
+  let r = Math.random() * total;
+  for (const it of items) {
+    r -= weightOf(it);
+    if (r <= 0) return it;
+  }
+  return items[0];
+}
+
 function pickWebGL(osName) {
-  const presets = osName === 'macos' ? WEBGL_PRESETS_MAC : WEBGL_PRESETS_WIN;
-  return presets[Math.floor(Math.random() * presets.length)];
+  const presets = osName === 'macos' ? WEBGL_PRESETS_MAC : osName === 'linux' ? WEBGL_PRESETS_LINUX : WEBGL_PRESETS_WIN;
+  const p = pickWeighted(presets, (x) => x.weight);
+  return { vendor: p.vendor, renderer: p.renderer };
+}
+
+function pickCores(osName) {
+  const presets = CORES_PRESETS[osName] || CORES_PRESETS.windows;
+  return pickWeighted(presets, (x) => x[1])[0];
+}
+
+/**
+ * Устойчивая «железная» идентичность профиля: видеокарта и число ядер
+ * выбираются один раз и сохраняются в папке профиля. Иначе при каждом запуске
+ * профиль выглядел бы как новое устройство с теми же cookies — явный признак антидетекта.
+ */
+const IDENTITY_FILE = 'aezakmi-identity.json';
+
+function loadOrCreateIdentity(profileDir, osName, ad) {
+  const file = path.join(profileDir, IDENTITY_FILE);
+  let identity = null;
+  try {
+    identity = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) { /* первый запуск */ }
+
+  const knownRenderers = new Set(
+    [].concat(WEBGL_PRESETS_WIN, WEBGL_PRESETS_MAC, WEBGL_PRESETS_LINUX).map((p) => p.renderer)
+  );
+  const valid = identity && identity.os === osName && identity.gpu && knownRenderers.has(identity.gpu.renderer)
+    && Number.isInteger(identity.hardwareConcurrency);
+
+  if (!valid) {
+    identity = {
+      version: 1,
+      os: osName,
+      gpu: pickWebGL(osName),
+      hardwareConcurrency: pickCores(osName),
+      createdAt: new Date().toISOString(),
+    };
+  }
+  // Явно заданное пользователем число ядер имеет приоритет и тоже фиксируется
+  if (ad && Number.isInteger(ad.hardwareConcurrency) && ad.hardwareConcurrency > 0 && ad.hardwareConcurrency !== identity.hardwareConcurrency) {
+    identity.hardwareConcurrency = ad.hardwareConcurrency;
+    identity.updatedAt = new Date().toISOString();
+  }
+  try {
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(identity, null, 2));
+  } catch (e) {
+    warn('[CAMOUFOX] Не удалось сохранить идентичность профиля:', e.message);
+  }
+  return identity;
+}
+
+function isValidTimezone(tz) {
+  if (!tz || typeof tz !== 'string') return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function isIPv4(ip) {
+  return typeof ip === 'string' && /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(ip)
+    && ip.split('.').every((n) => Number(n) <= 255);
 }
 
 /** Версия Firefox в UA должна совпадать с установленным Camoufox */
@@ -372,17 +464,18 @@ function acceptLanguageFor(locale) {
  * Ключи, удалённые в 156–159 (canvas:aaOffset, fonts:spacing_seed, navigator.languages,
  * window.history.length, disableTheming, строчное webgl:*), больше не передаём.
  */
-function generateFingerprintConfig(payload, browser) {
+function generateFingerprintConfig(payload, browser, identity) {
   const osName = (payload.os || 'windows').toLowerCase();
   const screen = payload.screen || pickWeightedScreen();
   const locale = payload.locale || 'en-US';
   const [localeLang, localeRegion] = locale.split('-');
   const ad = payload.antidetect || {};
-  const webgl = pickWebGL(osName);
+  identity = identity || { gpu: pickWebGL(osName), hardwareConcurrency: pickCores(osName) };
+  const webgl = identity.gpu;
   const major = browser && browser.major;
 
-  // Taskbar offset for availHeight
-  const taskbarHeight = osName === 'windows' ? 40 : (osName === 'macos' ? 25 : 30);
+  // Taskbar offset for availHeight (Windows 10/11 — 48px, самое частое значение в статистике)
+  const taskbarHeight = osName === 'windows' ? 48 : (osName === 'macos' ? 25 : 0);
   const availHeight = screen.height - taskbarHeight;
 
   // Window dimensions (slightly smaller than screen)
@@ -403,7 +496,9 @@ function generateFingerprintConfig(payload, browser) {
     'navigator.platform': platform,
     'navigator.oscpu': oscpu,
     'navigator.appVersion': appVersion,
-    'navigator.hardwareConcurrency': ad.hardwareConcurrency || [4, 6, 8, 12, 16][Math.floor(Math.random() * 5)],
+    'navigator.hardwareConcurrency': identity.hardwareConcurrency,
+    // Десктоп без сенсорного экрана; иначе Camoufox возьмёт реальное значение хоста (ноутбук с тачскрином → 10)
+    'navigator.maxTouchPoints': 0,
     'navigator.language': locale,
 
     // HTTP-заголовки в тон navigator
@@ -440,15 +535,41 @@ function generateFingerprintConfig(payload, browser) {
     'showcursor': false,
   };
 
-  // Timezone — дублирует intl.timezone.override из user.js, но через конфиг надёжнее
+  // Timezone — дублирует intl.timezone.override из user.js, но через конфиг надёжнее.
+  // Неизвестный идентификатор Camoufox отвергает и не стартует — проверяем заранее.
   if (payload.timezoneId) {
-    config['timezone'] = payload.timezoneId;
+    if (isValidTimezone(payload.timezoneId)) {
+      config['timezone'] = payload.timezoneId;
+    } else {
+      warn('[CAMOUFOX] Некорректный часовой пояс, пропускаем:', payload.timezoneId);
+      payload.timezoneId = undefined;
+    }
   }
 
-  // WebGL
-  if (ad.webgl?.noise !== false) {
-    config['webGl:vendor'] = webgl.vendor;
-    config['webGl:renderer'] = webgl.renderer;
+  // WebGL — всегда из идентичности профиля (ключ webglNoise=false раньше оставлял
+  // реальную видеокарту хоста, что выдавало все профили одной машины)
+  config['webGl:vendor'] = webgl.vendor;
+  config['webGl:renderer'] = webgl.renderer;
+
+  // WebRTC: если известен выходной IP прокси, подменяем ICE-кандидаты на него
+  // и оставляем WebRTC включённым (полностью выключенный WebRTC сам по себе флаг).
+  // Без IP — WebRTC отключается в user.js (writeBasePrefs).
+  const webrtcBlock = ad.webrtc?.block !== false && ad.blockWebRTC !== false;
+  if (webrtcBlock && ad.webrtc?.replacePublicIP !== false && isIPv4(payload.proxyExitIp)) {
+    config['webrtc:ipv4'] = payload.proxyExitIp;
+    payload.__webrtcSpoofed = true;
+  }
+
+  // Геолокация в тон выходному IP (если профиль просит подмену и гео известно)
+  const geo = payload.proxyGeo;
+  if (ad.spoofGeolocation && geo && Number.isFinite(geo.lat) && Number.isFinite(geo.lon)) {
+    config['geolocation:latitude'] = geo.lat;
+    config['geolocation:longitude'] = geo.lon;
+    config['geolocation:accuracy'] = 100;
+  } else if (ad.spoofGeolocation && ad.geolocation && Number.isFinite(ad.geolocation.latitude)) {
+    config['geolocation:latitude'] = ad.geolocation.latitude;
+    config['geolocation:longitude'] = ad.geolocation.longitude;
+    config['geolocation:accuracy'] = 100;
   }
 
   // Пустые значения Camoufox не принимает
@@ -653,7 +774,12 @@ function writeBasePrefs(profileDir, payload) {
   const basePrefs = [];
 
   // WebRTC protection
-  if (ad.webrtc?.block !== false) {
+  if (payload.__webrtcSpoofed) {
+    // WebRTC включён, публичный IP подменён на выходной IP прокси через Camoufox (webrtc:ipv4)
+    basePrefs.push('user_pref("media.peerconnection.enabled", true);');
+    basePrefs.push('user_pref("media.peerconnection.ice.default_address_only", true);');
+    basePrefs.push('user_pref("media.peerconnection.ice.no_host", true);');
+  } else if (ad.webrtc?.block !== false && ad.blockWebRTC !== false) {
     basePrefs.push('user_pref("media.peerconnection.enabled", false);');
   }
 
@@ -1060,8 +1186,10 @@ async function launchCamoufox(payload) {
   fs.mkdirSync(profileDir, { recursive: true });
   log('[CAMOUFOX] Профиль:', profileDir);
 
-  // 3. Generate fingerprint config
-  const fpConfig = generateFingerprintConfig(payload, browser);
+  // 3. Устойчивая идентичность профиля (GPU, ядра) + конфиг отпечатка
+  const identity = loadOrCreateIdentity(profileDir, (payload.os || 'windows').toLowerCase(), payload.antidetect || {});
+  log('[CAMOUFOX] Идентичность:', identity.gpu.renderer, '/', identity.hardwareConcurrency, 'ядер');
+  const fpConfig = generateFingerprintConfig(payload, browser, identity);
 
   // 3.5. Apply mobile emulation overrides
   applyMobileEmulation(fpConfig, payload.mobileEmulation, browser.major);
@@ -1078,6 +1206,8 @@ async function launchCamoufox(payload) {
     screen: `${fpConfig['screen.width']}x${fpConfig['screen.height']}`,
     locale: fpConfig['navigator.language'],
     webgl: fpConfig['webGl:renderer'] ? fpConfig['webGl:renderer'].substring(0, 40) : 'default',
+    timezone: fpConfig['timezone'] || 'host',
+    webrtc: fpConfig['webrtc:ipv4'] ? 'spoof ' + fpConfig['webrtc:ipv4'] : 'off',
   }));
 
   // 4. Setup proxy — use Firefox extension for auth, user.js prefs otherwise
@@ -1217,7 +1347,7 @@ async function main() {
   try {
     const argv = process.argv.slice(2);
     if (argv.includes('--help') || argv.includes('-h')) {
-      log('AEZAKMI Launcher v4.1.0 (Camoufox antidetect)');
+      log('AEZAKMI Launcher v4.2.0 (Camoufox antidetect)');
       log('Usage: node launch_playwright.cjs --payload=<base64-json>');
       process.exit(0);
     }

@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Proxy } from '@/types';
 import { getGeoIPInfo } from '@/lib/geoip';
+import { checkProxy } from '@/lib/proxyCheck';
 import { useTranslation } from '@/lib/i18n';
 
 interface ProxyModalProps {
@@ -28,8 +29,24 @@ const ProxyModal = ({ open, onOpenChange, onAdd }: ProxyModalProps) => {
   const [manualPort, setManualPort] = useState('');
   const [manualUsername, setManualUsername] = useState('');
   const [manualPassword, setManualPassword] = useState('');
+  const [manualChangeIpUrl, setManualChangeIpUrl] = useState('');
 
-  const parseProxyLine = (line: string): Proxy | null => {
+  const parseProxyLine = (rawLine: string): Proxy | null => {
+    // В конце строки может идти ссылка смены IP: `host:port:user:pass https://.../changeip?...`
+    // (разделитель — пробел, | или ;). Сам прокси тоже может быть URL, поэтому ссылку ищем
+    // только как ОТДЕЛЬНЫЙ последний токен.
+    let changeIpUrl: string | undefined;
+    let line = rawLine.trim();
+    const tokens = line.split(/[\s|;]+/).filter(Boolean);
+    if (tokens.length >= 2 && /^https?:\/\//i.test(tokens[tokens.length - 1])) {
+      changeIpUrl = tokens.pop();
+      line = tokens.join(' ').trim();
+    }
+    const parsed = parseProxyCore(line);
+    return parsed ? { ...parsed, changeIpUrl } : null;
+  };
+
+  const parseProxyCore = (line: string): Proxy | null => {
     try {
       line = line.trim();
       
@@ -162,7 +179,30 @@ const ProxyModal = ({ open, onOpenChange, onAdd }: ProxyModalProps) => {
           };
         }
 
-        // 2. Fallback: GeoIP по IP хоста
+        // 2. Проверка ЧЕРЕЗ прокси: страна/город по выходному IP (шлюз провайдера может стоять в другой стране)
+        const live = await checkProxy(proxy, { force: true });
+        if (live.ok) {
+          const cc = (live.countryCode || '').toLowerCase();
+          const displayName = live.city || cc.toUpperCase() || 'Proxy';
+          return {
+            ...proxy,
+            name: `${displayName} - ${proxy.type}://${proxy.host}:${proxy.port}`,
+            username: proxy.username || proxy.login || undefined,
+            status: 'working' as const,
+            metadata: {
+              ...proxy.metadata,
+              country: live.country,
+              countryCode: cc || undefined,
+              city: live.city,
+              state: live.region,
+              exitIp: live.ip,
+              timezone: live.timezone,
+              checkedAt: new Date().toISOString(),
+            },
+          };
+        }
+
+        // 3. Прокси не ответил: отмечаем как нерабочий, страну по IP шлюза показываем лишь как подсказку
         const geo = await getGeoIPInfo(proxy.host);
         if (geo) {
           const cc = (geo.countryCode || '').toLowerCase();
@@ -172,6 +212,7 @@ const ProxyModal = ({ open, onOpenChange, onAdd }: ProxyModalProps) => {
             ...proxy,
             name: `${displayName} - ${proxy.type}://${proxy.host}:${proxy.port}`,
             username: proxy.username || proxy.login || undefined,
+            status: 'failed' as const,
             metadata: {
               ...proxy.metadata,
               country: geo.country,
@@ -181,6 +222,7 @@ const ProxyModal = ({ open, onOpenChange, onAdd }: ProxyModalProps) => {
             },
           };
         }
+        return { ...proxy, status: 'failed' as const, username: proxy.username || proxy.login || undefined };
       } catch (e) {
         // GeoIP lookup failed, keep proxy as is
       }
@@ -254,6 +296,7 @@ const ProxyModal = ({ open, onOpenChange, onAdd }: ProxyModalProps) => {
       login: manualUsername || undefined,
       username: manualUsername || undefined,
       password: manualPassword || undefined,
+      changeIpUrl: manualChangeIpUrl.trim() || undefined,
       enabled: true,
     };
 
@@ -270,6 +313,7 @@ const ProxyModal = ({ open, onOpenChange, onAdd }: ProxyModalProps) => {
     setManualPort('');
     setManualUsername('');
     setManualPassword('');
+    setManualChangeIpUrl('');
   };
 
   return (
@@ -439,6 +483,17 @@ const ProxyModal = ({ open, onOpenChange, onAdd }: ProxyModalProps) => {
                   placeholder="password"
                 />
               </div>
+            </div>
+
+            <div>
+              <Label htmlFor="manualChangeIpUrl">{t('proxyModal.changeIpUrl')}</Label>
+              <Input
+                id="manualChangeIpUrl"
+                value={manualChangeIpUrl}
+                onChange={(e) => setManualChangeIpUrl(e.target.value)}
+                placeholder="https://sx.org/api/change-ip?key=…"
+              />
+              <p className="text-xs text-gray-500 mt-1">{t('proxyModal.changeIpUrlHint')}</p>
             </div>
 
             <div className="bg-gray-50 p-4 rounded-lg text-sm text-gray-600">

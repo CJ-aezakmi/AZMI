@@ -1,76 +1,99 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
-import { X, Download, CheckCircle, AlertTriangle, Loader2 } from 'lucide-react';
-import { checkForUpdates, shouldAutoCheck, setLastUpdateCheck, isAutoUpdateEnabled, getCurrentVersion, downloadUpdate, installUpdate, UpdateInfo } from '@/lib/updater';
+import { X, Download, CheckCircle, AlertTriangle, Loader2, RotateCcw } from 'lucide-react';
+import { checkForUpdates, setLastUpdateCheck, getCurrentVersion, downloadUpdate, installUpdate, UpdateInfo } from '@/lib/updater';
+import { setGate, registerGateRetry } from '@/lib/updateGate';
 import { useTranslation } from '@/lib/i18n';
 
-type BarMode = 'hidden' | 'checking' | 'update-available' | 'updating' | 'up-to-date' | 'error';
+type BarMode = 'hidden' | 'checking' | 'downloading' | 'ready' | 'installing' | 'up-to-date' | 'error';
 
+/**
+ * Обновление приложения — обязательное: проверяется при каждом запуске,
+ * скачивается сразу, и пока новая версия не установлена, запуск профилей заблокирован
+ * (см. updateGate). Если сервер недоступен, работа продолжается на текущей версии.
+ */
 const AppStatusBar = () => {
     const { t } = useTranslation();
     const [mode, setMode] = useState<BarMode>('hidden');
     const [message, setMessage] = useState('');
     const [progress, setProgress] = useState(0);
     const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+    const [installerPath, setInstallerPath] = useState<string | null>(null);
     const [dismissed, setDismissed] = useState(false);
+    const running = useRef(false);
 
-    // Listen for download progress events from Rust backend
+    // Прогресс скачивания из Rust
     useEffect(() => {
-        if (mode !== 'updating') return;
+        if (mode !== 'downloading') return;
         let unlisten: (() => void) | null = null;
         (async () => {
             try {
                 const { listen } = await import('@tauri-apps/api/event');
                 unlisten = await listen<{ percent: number }>('update-progress', (event) => {
                     setProgress(event.payload.percent);
+                    setGate('app', { blocked: true, reason: t('updater.gateDownloading', { version: updateInfo?.version || '' }), progress: event.payload.percent });
                 });
             } catch (e) { /* ignore */ }
         })();
         return () => { if (unlisten) unlisten(); };
-    }, [mode]);
+    }, [mode, updateInfo?.version]);
 
-    // Проверка обновлений программы (без проверки Playwright компонентов)
+    const download = useCallback(async (info: UpdateInfo) => {
+        setMode('downloading');
+        setProgress(0);
+        setMessage(t('updater.downloadingUpdate'));
+        setGate('app', { blocked: true, reason: t('updater.gateDownloading', { version: info.version }), progress: 0 });
+        try {
+            const file = await downloadUpdate(info.downloadUrl);
+            setInstallerPath(file);
+            setMode('ready');
+            setMessage(t('updater.readyToInstall', { version: info.version }));
+            setGate('app', { blocked: true, reason: t('updater.gateReady', { version: info.version }) });
+        } catch (err: any) {
+            setMode('error');
+            setMessage(t('updater.updateError', { message: err?.message || 'unknown error' }));
+            setGate('app', { blocked: true, reason: t('updater.gateFailed', { version: info.version }), retryable: true });
+        }
+    }, [t]);
+
     const checkUpdates = useCallback(async () => {
-        if (!isAutoUpdateEnabled() || !shouldAutoCheck()) return;
-
+        if (running.current) return;
+        running.current = true;
+        setDismissed(false);
         setMode('checking');
         setMessage(t('updater.checkingUpdates'));
-
         try {
             const update = await checkForUpdates();
             setLastUpdateCheck();
-
             if (update && update.available) {
                 setUpdateInfo(update);
-                setMode('update-available');
                 setMessage(t('updater.newVersionAvailable', { version: update.version }));
+                await download(update);
             } else {
-                setMode('up-to-date');
-                setMessage(t('updater.versionUpToDate', { version: getCurrentVersion() }));
-                // Автоскрытие через 5 сек
-                setTimeout(() => {
-                    setMode(prev => prev === 'up-to-date' ? 'hidden' : prev);
-                }, 5000);
+                setGate('app', { blocked: false });
+                if (update) {
+                    setMode('up-to-date');
+                    setMessage(t('updater.versionUpToDate', { version: getCurrentVersion() }));
+                    setTimeout(() => setMode(prev => (prev === 'up-to-date' ? 'hidden' : prev)), 5000);
+                } else {
+                    // Ни зеркало, ни GitHub не ответили — работаем офлайн на текущей версии
+                    setMode('hidden');
+                }
             }
         } catch {
-            // Не критичная ошибка — просто скрываем бар
+            setGate('app', { blocked: false });
             setMode('hidden');
+        } finally {
+            running.current = false;
         }
-    }, []);
+    }, [download, t]);
 
-    // Скачивание и установка обновления
-    const handleUpdate = async () => {
-        if (!updateInfo) return;
-
-        setMode('updating');
-        setMessage(t('updater.downloadingUpdate'));
-        setProgress(0);
-
+    const handleInstall = async () => {
+        if (!installerPath) return;
+        setMode('installing');
+        setMessage(t('updater.launchingInstaller'));
         try {
-            const installerPath = await downloadUpdate(updateInfo.downloadUrl);
-
-            setMessage(t('updater.launchingInstaller'));
             await installUpdate(installerPath);
         } catch (err: any) {
             setMode('error');
@@ -78,74 +101,65 @@ const AppStatusBar = () => {
         }
     };
 
-    const handleDismiss = () => {
-        setDismissed(true);
-        setMode('hidden');
+    const handleRetry = () => {
+        if (updateInfo) download(updateInfo);
+        else checkUpdates();
     };
 
     useEffect(() => {
-        // Запускаем проверку через 2 секунды после загрузки
-        const timer = setTimeout(checkUpdates, 2000);
+        registerGateRetry('app', handleRetry);
+        return () => registerGateRetry('app', null);
+    });
+
+    useEffect(() => {
+        const timer = setTimeout(checkUpdates, 1500);
         return () => clearTimeout(timer);
     }, [checkUpdates]);
 
     if (mode === 'hidden' || dismissed) return null;
 
-    // Определяем цвета и иконку по режиму
     const config = {
         checking: { bg: 'bg-blue-600', icon: <Loader2 className="w-4 h-4 animate-spin" /> },
-        'update-available': { bg: 'bg-amber-600', icon: <Download className="w-4 h-4" /> },
-        updating: { bg: 'bg-blue-600', icon: <Loader2 className="w-4 h-4 animate-spin" /> },
+        downloading: { bg: 'bg-amber-600', icon: <Loader2 className="w-4 h-4 animate-spin" /> },
+        ready: { bg: 'bg-amber-600', icon: <Download className="w-4 h-4" /> },
+        installing: { bg: 'bg-blue-600', icon: <Loader2 className="w-4 h-4 animate-spin" /> },
         'up-to-date': { bg: 'bg-green-600', icon: <CheckCircle className="w-4 h-4" /> },
         error: { bg: 'bg-red-600', icon: <AlertTriangle className="w-4 h-4" /> },
     }[mode] || { bg: 'bg-gray-600', icon: null };
 
+    const blocking = mode === 'downloading' || mode === 'ready' || mode === 'error' || mode === 'installing';
+
     return (
         <div className={`${config.bg} text-white px-4 py-2 flex items-center gap-3 text-sm relative z-50 shadow-lg`}>
-            {/* Иконка */}
             {config.icon}
+            <span className="flex-1">
+                {message}
+                {blocking && <span className="ml-2 text-white/80">· {t('updater.launchBlocked')}</span>}
+            </span>
 
-            {/* Сообщение */}
-            <span className="flex-1">{message}</span>
-
-            {/* Прогресс бар для скачивания */}
-            {mode === 'updating' && progress > 0 && (
-                <div className="w-32">
+            {mode === 'downloading' && (
+                <div className="w-40 flex items-center gap-2">
                     <Progress value={progress} className="h-1.5" />
+                    <span className="font-mono text-xs w-10 text-right">{progress}%</span>
                 </div>
             )}
 
-            {/* Кнопка обновления */}
-            {mode === 'update-available' && (
-                <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={handleUpdate}
-                    className="h-7 text-xs bg-white/20 hover:bg-white/30 text-white border-0"
-                >
+            {mode === 'ready' && (
+                <Button size="sm" variant="secondary" onClick={handleInstall} className="h-7 text-xs bg-white/20 hover:bg-white/30 text-white border-0">
                     <Download className="w-3 h-3 mr-1" />
-                    {t('statusBar.update')}
+                    {t('updater.installNow')}
                 </Button>
             )}
 
-            {/* Кнопка повтора при ошибке */}
             {mode === 'error' && (
-                <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={checkUpdates}
-                    className="h-7 text-xs bg-white/20 hover:bg-white/30 text-white border-0"
-                >
+                <Button size="sm" variant="secondary" onClick={handleRetry} className="h-7 text-xs bg-white/20 hover:bg-white/30 text-white border-0">
+                    <RotateCcw className="w-3 h-3 mr-1" />
                     {t('statusBar.retry')}
                 </Button>
             )}
 
-            {/* Кнопка закрытия */}
-            {mode !== 'updating' && (
-                <button
-                    onClick={handleDismiss}
-                    className="hover:bg-white/20 rounded-full p-1 transition-colors"
-                >
+            {!blocking && (
+                <button onClick={() => setDismissed(true)} className="hover:bg-white/20 rounded-full p-1 transition-colors">
                     <X className="w-3.5 h-3.5" />
                 </button>
             )}

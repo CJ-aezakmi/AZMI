@@ -12,6 +12,10 @@ export interface Proxy {
   password?: string;
   // runtime status set by proxy tester
   status?: 'working' | 'failed' | 'unchecked';
+  /** Ссылка смены IP (мобильные прокси: SX.org, iproxy, mobileproxy и т.п.) — GET-запрос ротирует IP */
+  changeIpUrl?: string;
+  /** Когда последний раз меняли IP по ссылке (ISO) */
+  lastIpChange?: string;
   // Для локального туннеля
   tunnelPort?: number;
   tunnelActive?: boolean;
@@ -21,6 +25,12 @@ export interface Proxy {
     proxys_order_id?: number;
     country?: string;
     countryCode?: string;
+    /** Выходной IP, увиденный при последней проверке через прокси */
+    exitIp?: string;
+    /** Часовой пояс выходного IP */
+    timezone?: string;
+    /** Когда проверяли (ISO) */
+    checkedAt?: string;
     /** Название тарифа, по которому куплен прокси */
     service?: string;
     /** 4 или 6 */
@@ -175,6 +185,8 @@ export interface LaunchConfig {
   locale?: string; // Язык браузера (например, 'ru-RU', 'en-US')
   timezoneId?: string; // Часовой пояс (например, 'Europe/Moscow', 'America/New_York')
   autoDetectLocale?: boolean; // Флаг: определить timezone/language по реальному исходящему IP прокси
+  proxyExitIp?: string; // Выходной IP прокси (проверен перед запуском) — для подмены WebRTC
+  proxyGeo?: { lat?: number; lon?: number; countryCode?: string; city?: string }; // Гео выходного IP
   cookies?: CookieEntry[]; // Cookies для загрузки в браузер
   savedCards?: SavedCard[]; // Сохранённые карты для автозаполнения
 }
