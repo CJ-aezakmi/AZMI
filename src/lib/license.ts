@@ -193,8 +193,9 @@ export async function activateLicense(
   } catch (err) {
     return { success: false, message: (err as Error).message, code: 'network' };
   }
-  if (response.status !== 200) {
-    const error = errorFrom(response);
+  // Парковочная страница, captive portal или прокси могут ответить 200 без JSON — это не успех
+  if (response.status !== 200 || !response.body?.license?.key || !response.body?.token) {
+    const error = response.status === 200 ? new LicenseError('bad_response', 'Сервер лицензий ответил неожиданно. Проверьте подключение и попробуйте позже.') : errorFrom(response);
     return { success: false, message: error.message, code: error.code };
   }
   const now = new Date().toISOString();
@@ -227,7 +228,7 @@ export async function checkLicense(): Promise<LicenseInfo | null> {
     }
     const result = await activateLicense(legacy.key, { activatedAt: legacy.activatedAt, expiresAt: legacy.expiresAt });
     if (result.success && result.license) return result.license;
-    if (result.code === 'network') {
+    if (result.code === 'network' || result.code === 'bad_response') {
       // Нет сети в момент обновления — не запираем пользователя, ключ у него ещё действует локально
       return {
         key: legacy.key, plan: null, state: 'active', lifetime: false, startsAt: legacy.activatedAt, expiresAt: legacy.expiresAt,
@@ -256,6 +257,10 @@ export async function checkLicense(): Promise<LicenseInfo | null> {
   }
 
   if (response.status === 200) {
+    if (!response.body?.license?.key) {
+      // 200, но не наш ответ (парковка домена, captive portal) — считаем временным сбоем
+      return toInfo(stored, true);
+    }
     lastError = null;
     return toInfo(saveServerState(stored, response.body), false);
   }
