@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { parseProxyLine as parseProxyText } from '@/lib/proxyParse';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -125,70 +126,17 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
   }, [profile, open]);
 
   const parseProxyString = (proxyString: string): Partial<typeof formData> | null => {
-    try {
-      const trimmed = proxyString.trim();
-
-      // URL формат: protocol://username:password@host:port
-      if (trimmed.includes('://')) {
-        const url = new URL(trimmed);
-        return {
-          proxyEnabled: true,
-          proxyType: url.protocol.replace(':', ''),
-          proxyHost: url.hostname,
-          proxyPort: url.port,
-          proxyUsername: url.username || '',
-          proxyPassword: url.password || '',
-          proxyChangeIpUrl: '',
-        };
-      }
-
-      // username:password@host:port
-      if (trimmed.includes('@')) {
-        const [auth, hostPort] = trimmed.split('@');
-        const [username, password] = auth.split(':');
-        const [host, port] = hostPort.split(':');
-
-        return {
-          proxyEnabled: true,
-          proxyType: 'http',
-          proxyHost: host,
-          proxyPort: port,
-          proxyUsername: username || '',
-          proxyPassword: password || '',
-          proxyChangeIpUrl: '',
-        };
-      }
-
-      // host:port:username:password
-      const parts = trimmed.split(':');
-      if (parts.length === 4) {
-        return {
-          proxyEnabled: true,
-          proxyType: 'http',
-          proxyHost: parts[0],
-          proxyPort: parts[1],
-          proxyUsername: parts[2] || '',
-          proxyPassword: parts[3] || '',
-          proxyChangeIpUrl: '',
-        };
-      }
-
-      // host:port
-      if (parts.length === 2) {
-        return {
-          proxyEnabled: true,
-          proxyType: 'http',
-          proxyHost: parts[0],
-          proxyPort: parts[1],
-          proxyUsername: '',
-          proxyPassword: '',
-          proxyChangeIpUrl: '',
-        };
-      }
-    } catch (error) {
-      // Failed to parse proxy string
-    }
-    return null;
+    const parsed = parseProxyText(proxyString);
+    if (!parsed) return null;
+    return {
+      proxyEnabled: true,
+      proxyType: parsed.type,
+      proxyHost: parsed.host,
+      proxyPort: parsed.port,
+      proxyUsername: parsed.username || '',
+      proxyPassword: parsed.password || '',
+      proxyChangeIpUrl: parsed.changeIpUrl || '',
+    };
   };
 
   const handleQuickProxyApply = async () => {

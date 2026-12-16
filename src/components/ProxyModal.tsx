@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Proxy } from '@/types';
 import { getGeoIPInfo } from '@/lib/geoip';
 import { checkProxy } from '@/lib/proxyCheck';
+import { parseProxyLine as parseProxyText } from '@/lib/proxyParse';
 import { useTranslation } from '@/lib/i18n';
 
 interface ProxyModalProps {
@@ -32,106 +33,19 @@ const ProxyModal = ({ open, onOpenChange, onAdd }: ProxyModalProps) => {
   const [manualChangeIpUrl, setManualChangeIpUrl] = useState('');
 
   const parseProxyLine = (rawLine: string): Proxy | null => {
-    // В конце строки может идти ссылка смены IP: `host:port:user:pass https://.../changeip?...`
-    // (разделитель — пробел, | или ;). Сам прокси тоже может быть URL, поэтому ссылку ищем
-    // только как ОТДЕЛЬНЫЙ последний токен.
-    let changeIpUrl: string | undefined;
-    let line = rawLine.trim();
-    const tokens = line.split(/[\s|;]+/).filter(Boolean);
-    if (tokens.length >= 2 && /^https?:\/\//i.test(tokens[tokens.length - 1])) {
-      changeIpUrl = tokens.pop();
-      line = tokens.join(' ').trim();
-    }
-    const parsed = parseProxyCore(line);
-    return parsed ? { ...parsed, changeIpUrl } : null;
-  };
-
-  const parseProxyCore = (line: string): Proxy | null => {
-    try {
-      line = line.trim();
-      
-      // URL формат: protocol://username:password@host:port
-      if (line.includes('://')) {
-        const url = new URL(line);
-        const proxyType = (url.protocol.replace(':', '') as any) || 'http';
-        const proxyHost = url.hostname;
-        const proxyPort = url.port || (url.protocol === 'https:' ? '443' : '80');
-        return {
-          name: `${proxyType.toUpperCase()} - ${proxyHost}:${proxyPort}`,
-          type: proxyType,
-          host: proxyHost,
-          port: String(proxyPort),
-          login: url.username || undefined,
-          username: url.username || undefined,
-          password: url.password || undefined,
-          enabled: true,
-        } as Proxy;
-      }
-
-      // Формат: type://host:port:username:password
-      const parts = line.split(':');
-      
-      // host:port:username:password (4 части)
-      if (parts.length === 4) {
-        return {
-          name: `HTTP - ${parts[0]}:${parts[1]}`,
-          type: 'http',
-          host: parts[0],
-          port: String(parts[1] || '80'),
-          login: parts[2] || undefined,
-          username: parts[2] || undefined,
-          password: parts[3] || undefined,
-          enabled: true,
-        } as Proxy;
-      }
-      
-      // host:port (2 части)
-      if (parts.length === 2) {
-        return {
-          name: `HTTP - ${parts[0]}:${parts[1]}`,
-          type: 'http',
-          host: parts[0],
-          port: String(parts[1] || '80'),
-          enabled: true,
-        } as Proxy;
-      }
-
-      // username:password@host:port
-      if (line.includes('@')) {
-        const [auth, hostPort] = line.split('@');
-        const [username, password] = auth.split(':');
-        const [host, port] = hostPort.split(':');
-
-        return {
-          name: `HTTP - ${host}:${port}`,
-          type: 'http',
-          host,
-          port: String(port || '80'),
-          login: username || undefined,
-          username: username || undefined,
-          password: password || undefined,
-          enabled: true,
-        } as Proxy;
-      }
-
-      // type://host:port
-      if (line.includes('//')) {
-        const [type, rest] = line.split('//');
-        const [host, port] = rest.split(':');
-        const proxyType = (type.replace(':', '') as any) || 'http';
-        const proxyPort = port || (type === 'https:' ? '443' : '80');
-        return {
-          name: `${proxyType.toUpperCase()} - ${host}:${proxyPort}`,
-          type: proxyType,
-          host,
-          port: String(proxyPort),
-          enabled: true,
-        } as Proxy;
-      }
-    } catch (error) {
-      // Failed to parse proxy line
-    }
-    return null;
+    const parsed = parseProxyText(rawLine);
+    if (!parsed) return null;
+    return {
+      name: `${parsed.type.toUpperCase()} - ${parsed.host}:${parsed.port}`,
+      type: parsed.type,
+      host: parsed.host,
+      port: parsed.port,
+      login: parsed.username,
+      username: parsed.username,
+      password: parsed.password,
+      changeIpUrl: parsed.changeIpUrl,
+      enabled: true,
+    } as Proxy;
   };
 
   // Обогащение прокси данными GeoIP (страна, город)
@@ -350,6 +264,7 @@ const ProxyModal = ({ open, onOpenChange, onAdd }: ProxyModalProps) => {
                 <li>• <code>host:port:username:password</code></li>
                 <li>• <code>protocol://host:port</code></li>
                 <li>• <code>host:port</code></li>
+                <li>• <code>protocol://host:port:username:password[ссылка смены IP]</code> — SX.org</li>
               </ul>
               <p className="text-sm mt-2 text-gray-600">
                 {t('proxyModal.supportedProtocols')} <strong>http, https, socks4, socks5</strong>
@@ -413,6 +328,7 @@ const ProxyModal = ({ open, onOpenChange, onAdd }: ProxyModalProps) => {
                 <li>host:port:username:password</li>
                 <li>protocol://host:port</li>
                 <li>host:port</li>
+                <li>protocol://host:port:username:password[ссылка смены IP] — SX.org и другие мобильные прокси</li>
               </ul>
               <p className="mt-2">{t('proxyModal.supportedProtocols')} http, https, socks4, socks5</p>
             </div>
