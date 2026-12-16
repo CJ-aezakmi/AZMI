@@ -112,13 +112,17 @@ fn get_modules_dir() -> Result<std::path::PathBuf, String> {
 // Сборки до 3.4 клали camoufox.exe прямо в корень camoufox/ — это «legacy»-
 // установка версии 135.0.1-beta.24, она распознаётся и заменяется при обновлении.
 
-const CAMOUFOX_REPO: &str = "daijro/camoufox";
+// В декабре 2026 проект переименован в Camoucat: репозиторий, архивы (camoucat-*.zip)
+// и исполняемый файл (camoucat.exe). Id репозитория остался прежним.
+const CAMOUFOX_REPO: &str = "daijro/camoucat";
+/// Имена исполняемого файла браузера: новое и прежнее
+const CAMOUFOX_EXE_NAMES: [&str; 2] = ["camoucat.exe", "camoufox.exe"];
 /// Числовой id репозитория — переживает переименование/передачу репозитория
 const CAMOUFOX_REPO_ID: u64 = 834082440;
 /// Версия, которую ставили старые сборки приложения (без version.json)
 const CAMOUFOX_LEGACY_VERSION: &str = "135.0.1-beta.24";
 /// Если GitHub API недоступен, а браузер ещё не установлен — ставим эту
-const CAMOUFOX_FALLBACK_VERSION: &str = "159.0-beta.43";
+const CAMOUFOX_FALLBACK_VERSION: &str = "159.0-beta.48";
 const CAMOUFOX_ASSET_SUFFIX: &str = "-win.x86_64.zip";
 /// Примерный размер архива, если сервер не сообщил Content-Length
 const CAMOUFOX_APPROX_SIZE: u64 = 1_330_000_000;
@@ -182,12 +186,13 @@ fn write_camoufox_manifest(dir: &std::path::Path, manifest: &CamoufoxManifest) -
     Ok(())
 }
 
-/// Ищет camoufox.exe рекурсивно (может быть в подпапке после распаковки)
+/// Ищет исполняемый файл браузера (camoucat.exe или camoufox.exe) рекурсивно
 fn find_camoufox_exe(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.filter_map(|e| e.ok()) {
             let path = entry.path();
-            if path.is_file() && path.file_name().map(|n| n.to_string_lossy().to_lowercase()) == Some("camoufox.exe".into()) {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if path.is_file() && CAMOUFOX_EXE_NAMES.contains(&name.as_str()) {
                 return Some(path);
             }
             if path.is_dir() {
@@ -363,11 +368,66 @@ async fn fetch_latest_camoufox_release() -> Result<CamoufoxRelease, String> {
     Err(format!("Не удалось получить список релизов Camoufox: {}", last_error))
 }
 
+/// Релиз конкретной версии: ссылку на архив берём из GitHub API, потому что
+/// имя архива менялось (camoufox-* → camoucat-*). Без сети — догадка по новому имени.
+async fn fetch_camoufox_release_by_tag(version: &str) -> Result<CamoufoxRelease, String> {
+    let feeds = [
+        format!("https://api.github.com/repositories/{}/releases/tags/v{}", CAMOUFOX_REPO_ID, version),
+        format!("https://api.github.com/repos/{}/releases/tags/v{}", CAMOUFOX_REPO, version),
+    ];
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("HTTP клиент: {}", e))?;
+    let mut last_error = String::new();
+    for url in feeds {
+        let response = match client
+            .get(&url)
+            .header("User-Agent", "AEZAKMI-Pro")
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                last_error = format!("HTTP {}", r.status().as_u16());
+                continue;
+            }
+            Err(e) => {
+                last_error = e.to_string();
+                continue;
+            }
+        };
+        let text = response.text().await.map_err(|e| e.to_string())?;
+        let json: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(j) => j,
+            Err(e) => {
+                last_error = e.to_string();
+                continue;
+            }
+        };
+        let asset = json.get("assets").and_then(|a| a.as_array()).and_then(|assets| {
+            assets
+                .iter()
+                .find(|a| a.get("name").and_then(|n| n.as_str()).map(|n| n.ends_with(CAMOUFOX_ASSET_SUFFIX)).unwrap_or(false))
+        });
+        if let Some(asset) = asset {
+            let download_url = asset.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if !download_url.is_empty() {
+                let size_mb = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0) / 1024 / 1024;
+                return Ok(CamoufoxRelease { version: version.to_string(), download_url, size_mb });
+            }
+        }
+        last_error = format!("в релизе v{} нет сборки для Windows x64", version);
+    }
+    Err(last_error)
+}
+
 fn camoufox_release_for_version(version: &str) -> CamoufoxRelease {
     CamoufoxRelease {
         version: version.to_string(),
         download_url: format!(
-            "https://github.com/{}/releases/download/v{}/camoufox-{}{}",
+            "https://github.com/{}/releases/download/v{}/camoucat-{}{}",
             CAMOUFOX_REPO, version, version, CAMOUFOX_ASSET_SUFFIX
         ),
         size_mb: CAMOUFOX_APPROX_SIZE / 1024 / 1024,
@@ -528,7 +588,16 @@ async fn download_camoufox(app: tauri::AppHandle, version: Option<String>) -> Re
 
     // Какую версию ставим
     let release = match version {
-        Some(v) => camoufox_release_for_version(v.trim_start_matches('v')),
+        Some(v) => {
+            let v = v.trim_start_matches('v').to_string();
+            match fetch_camoufox_release_by_tag(&v).await {
+                Ok(r) => r,
+                Err(e) => {
+                    println!("[CAMOUFOX] релиз v{} через API не получен ({}) — собираем ссылку сами", v, e);
+                    camoufox_release_for_version(&v)
+                }
+            }
+        }
         None => match fetch_latest_camoufox_release().await {
             Ok(r) => r,
             Err(e) => {
@@ -648,15 +717,14 @@ async fn install_camoufox_release(
     let _ = std::fs::remove_file(&zip_path);
     extract_result?;
 
-    let exe = if target_dir.join("camoufox.exe").exists() {
-        target_dir.join("camoufox.exe")
-    } else {
-        find_camoufox_exe(&target_dir)
-            .ok_or_else(|| "camoufox.exe не найден после распаковки".to_string())?
+    let exe = match CAMOUFOX_EXE_NAMES.iter().map(|n| target_dir.join(n)).find(|p| p.exists()) {
+        Some(p) => p,
+        None => find_camoufox_exe(&target_dir)
+            .ok_or_else(|| "Исполняемый файл браузера (camoucat.exe) не найден после распаковки".to_string())?,
     };
     let exe_rel = exe
         .strip_prefix(&camoufox_dir)
-        .map_err(|_| "Неожиданный путь к camoufox.exe".to_string())?
+        .map_err(|_| "Неожиданный путь к исполняемому файлу браузера".to_string())?
         .to_string_lossy()
         .replace('\\', "/");
 

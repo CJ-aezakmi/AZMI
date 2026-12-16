@@ -196,7 +196,8 @@ function resolveCamoufox() {
     return { exe: legacyExe, version: CAMOUFOX_LEGACY_VERSION, major: firefoxMajorFromVersion(CAMOUFOX_LEGACY_VERSION) };
   }
 
-  const found = findExecutable(dir, 'camoufox.exe');
+  // С декабря 2026 браузер называется Camoucat (camoucat.exe); старое имя тоже ищем
+  const found = findExecutable(dir, 'camoucat.exe') || findExecutable(dir, 'camoufox.exe');
   if (found) {
     // Версия неизвестна — берём из имени папки, если она похожа на версию
     const folder = path.basename(path.dirname(found));
