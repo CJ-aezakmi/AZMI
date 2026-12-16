@@ -257,6 +257,7 @@ export const ru = {
     userAgent: 'User Agent',
     uaAuto: 'Автоматический',
     screenWidth: 'Ширина экрана',
+    screenLikeThisPc: '(как у этого ПК)',
     screenHeight: 'Высота экрана',
     language: 'Язык',
     languageAutoDetect: 'автоопределение',

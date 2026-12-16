@@ -259,6 +259,7 @@ export const en: TranslationKeys = {
     userAgent: 'User Agent',
     uaAuto: 'Automatic',
     screenWidth: 'Screen width',
+    screenLikeThisPc: '(same as this PC)',
     screenHeight: 'Screen height',
     language: 'Language',
     languageAutoDetect: 'auto-detect',

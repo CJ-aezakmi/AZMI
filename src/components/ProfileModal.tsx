@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { parseProxyLine as parseProxyText } from '@/lib/proxyParse';
 import { requireCap } from '@/lib/caps';
+import { getHostScreen } from '@/lib/hostScreen';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -124,7 +125,16 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
     }
     setQuickProxyInput('');
     setProxyInputMode('select');
+    // Новый профиль: экран как у этого ПК, а не абстрактные 1920×1080
+    if (!profile && open) {
+      getHostScreen().then(s => setFormData(prev => ({ ...prev, screenWidth: s.width, screenHeight: s.height })));
+    }
   }, [profile, open]);
+
+  const applyHostScreen = async () => {
+    const s = await getHostScreen();
+    setFormData(prev => ({ ...prev, screenWidth: s.width, screenHeight: s.height }));
+  };
 
   const parseProxyString = (proxyString: string): Partial<typeof formData> | null => {
     const parsed = parseProxyText(proxyString);
@@ -300,7 +310,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
 
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <Label htmlFor="screenWidth">{t('profileModal.screenWidth')}</Label>
+                <Label htmlFor="screenWidth">{t('profileModal.screenWidth')} <button type="button" className="text-xs text-blue-600 hover:underline ml-1" onClick={applyHostScreen}>{t('profileModal.screenLikeThisPc')}</button></Label>
                 <Input
                   id="screenWidth"
                   type="number"

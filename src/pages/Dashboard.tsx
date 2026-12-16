@@ -147,13 +147,17 @@ const Dashboard = () => {
         : ['Работа', 'Личное', 'Тестовые'];
     }
     setFolders(loadedFolders);
-    // Снимок для синхронизации: всё, что уже лежало локально, считаем отправленным ранее
-    // (при первой синхронизации очередь заполнит разница со снимком сервера)
-    syncSnapshot.current = {
-      profiles: savedProfiles ? (JSON.parse(savedProfiles) as Profile[]) : [],
-      proxies: loadedProxies,
-      folders: savedFolders ? loadedFolders : [],
-    };
+    // Снимок для синхронизации. Если устройство ещё ни разу не синхронизировалось,
+    // снимок пустой — тогда всё, что лежит локально, уйдёт на сервер первой же синхронизацией
+    // (раньше такие данные считались «уже отправленными» и на сервер не попадали).
+    const neverSynced = !getSyncStatus().lastSyncAt;
+    syncSnapshot.current = neverSynced
+      ? { profiles: [], proxies: [], folders: [] }
+      : {
+          profiles: savedProfiles ? (JSON.parse(savedProfiles) as Profile[]) : [],
+          proxies: loadedProxies,
+          folders: savedFolders ? loadedFolders : [],
+        };
     syncLoaded.current = true;
 
     // Camoufox проверяется при КАЖДОМ запуске: не установлен — ставим, устарел — обновляем.

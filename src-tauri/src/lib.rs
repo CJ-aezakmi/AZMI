@@ -905,7 +905,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
-            println!("[STARTUP] AEZAKMI Pro v3.7.0");
+            println!("[STARTUP] AEZAKMI Pro v3.7.1");
             
             // Camoufox скачивается и обновляется через UI; при старте подчищаем
             // старые версии, если браузер сейчас не запущен
@@ -946,7 +946,9 @@ pub fn run() {
             proxys_api_request,
             psb_api_request,
             check_proxy,
-            fetch_url
+            fetch_url,
+            write_storage_backup,
+            read_storage_backup
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application")
@@ -1450,6 +1452,32 @@ async fn fetch_url(url: String) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "status": status, "body": body }))
 }
 
+/// Файл страховки localStorage: %LOCALAPPDATA%/AEZAKMI Pro/data/storage-backup.json.
+/// Лежит рядом с профилями браузера, а не в папке WebView — переживает переустановку с галочкой «удалить данные».
+fn storage_backup_path() -> Result<std::path::PathBuf, String> {
+    let dir = get_data_dir()?.join("data");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать папку данных: {}", e))?;
+    Ok(dir.join("storage-backup.json"))
+}
+
+#[tauri::command]
+fn write_storage_backup(contents: String) -> Result<(), String> {
+    let path = storage_backup_path()?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, contents).map_err(|e| format!("Запись резервной копии: {}", e))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("Замена резервной копии: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn read_storage_backup() -> Result<Option<String>, String> {
+    let path = storage_backup_path()?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    std::fs::read_to_string(&path).map(Some).map_err(|e| format!("Чтение резервной копии: {}", e))
+}
+
 /// Подгоняет окно под рабочую область монитора: на ноутбуках с масштабом 125–150%
 /// окно 1280×820 не влезало по высоте, и нижняя часть интерфейса оказывалась за панелью задач.
 fn fit_main_window(app: &tauri::AppHandle) {
@@ -1879,7 +1907,8 @@ async fn install_update(app: tauri::AppHandle, installer_path: String) -> Result
 
         let verb = to_wide("runas");
         let file = to_wide(&installer_path);
-        let params = to_wide("");
+        // /UPDATE: установщик NSIS не удаляет данные и автозапуск, /P: без диалогов, /R: перезапустить приложение
+        let params = to_wide("/P /R /UPDATE");
         let dir = to_wide("");
 
         let result = unsafe {

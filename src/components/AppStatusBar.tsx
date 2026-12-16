@@ -4,6 +4,7 @@ import { Progress } from '@/components/ui/progress';
 import { X, Download, CheckCircle, AlertTriangle, Loader2, RotateCcw } from 'lucide-react';
 import { checkForUpdates, setLastUpdateCheck, getCurrentVersion, downloadUpdate, installUpdate, UpdateInfo } from '@/lib/updater';
 import { setGate, registerGateRetry } from '@/lib/updateGate';
+import { backupNow } from '@/lib/durableStore';
 import { useTranslation } from '@/lib/i18n';
 
 type BarMode = 'hidden' | 'checking' | 'downloading' | 'ready' | 'installing' | 'up-to-date' | 'error';
@@ -94,6 +95,8 @@ const AppStatusBar = () => {
         setMode('installing');
         setMessage(t('updater.launchingInstaller'));
         try {
+            // Перед установкой — свежая копия данных в файл: установщик закроет приложение
+            await backupNow();
             await installUpdate(installerPath);
         } catch (err: any) {
             setMode('error');

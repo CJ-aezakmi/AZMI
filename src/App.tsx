@@ -7,6 +7,7 @@ import SetupWizard from './components/SetupWizard';
 import AppStatusBar from './components/AppStatusBar';
 import { checkLicense, LicenseInfo, LICENSE_CHANGED_EVENT } from './lib/license';
 import { I18nProvider, useTranslation } from '@/lib/i18n';
+import { startBackupLoop } from '@/lib/durableStore';
 
 const AppInner = () => {
   const { t } = useTranslation();
@@ -21,6 +22,9 @@ const AppInner = () => {
     setLicense(licenseInfo);
     setIsCheckingLicense(false);
   }, []);
+
+  // Все данные пользователя дублируются в файл вне папки WebView
+  useEffect(() => startBackupLoop(), []);
 
   useEffect(() => {
     verifyLicense();
