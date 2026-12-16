@@ -2,7 +2,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
 const GITHUB_REPO = 'CJ-aezakmi/AZMI';
-const CURRENT_VERSION = '3.5.1';
+const CURRENT_VERSION = '3.5.2';
 
 /**
  * Числовой id репозитория. Адрес вида /repositories/{id} не зависит от имени
@@ -35,7 +35,25 @@ export interface PlaywrightUpdateInfo {
 /**
  * Проверяет наличие обновлений на GitHub
  */
+/** Зеркало на aezakmi.app: установщик последней версии лежит на нашем сервере, качается быстрее GitHub */
+async function checkMirror(): Promise<UpdateInfo | null> {
+  try {
+    const { licenseApi } = await import('./license');
+    const response = await licenseApi('GET', '/api/public/mirror');
+    const app = response.status === 200 ? response.body?.mirror?.app : null;
+    if (!app?.version || !app?.url) return null;
+    if (compareVersions(app.version, CURRENT_VERSION) <= 0) {
+      return { available: false, version: CURRENT_VERSION, downloadUrl: '', releaseNotes: '', publishedAt: '' };
+    }
+    return { available: true, version: app.version, downloadUrl: app.url, releaseNotes: 'Новая версия доступна', publishedAt: app.updatedAt || '' };
+  } catch {
+    return null;
+  }
+}
+
 export async function checkForUpdates(): Promise<UpdateInfo | null> {
+  const mirrored = await checkMirror();
+  if (mirrored) return mirrored;
   try {
     // Перебираем источники: если репозиторий переехал, первый адрес всё равно
     // ответит, а второй остаётся на случай, если id почему-то недоступен

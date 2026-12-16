@@ -286,6 +286,9 @@ fn hidden_command(program: &str) -> std::process::Command {
 
 /// Последний релиз Camoufox с GitHub (только непредварительные — так помечает сам автор)
 async fn fetch_latest_camoufox_release() -> Result<CamoufoxRelease, String> {
+    if let Some(mirrored) = fetch_camoufox_mirror(None).await {
+        return Ok(mirrored);
+    }
     let feeds = [
         format!("https://api.github.com/repositories/{}/releases/latest", CAMOUFOX_REPO_ID),
         format!("https://api.github.com/repos/{}/releases/latest", CAMOUFOX_REPO),
@@ -366,6 +369,33 @@ async fn fetch_latest_camoufox_release() -> Result<CamoufoxRelease, String> {
     }
 
     Err(format!("Не удалось получить список релизов Camoufox: {}", last_error))
+}
+
+/// Зеркало на сервере AEZAKMI: архив браузера раздаётся с aezakmi.app, потому что
+/// GitHub из некоторых стран отдаёт файлы очень медленно. Если зеркало недоступно
+/// или там другая версия — возвращает None, и дальше идём на GitHub.
+async fn fetch_camoufox_mirror(wanted_version: Option<&str>) -> Option<CamoufoxRelease> {
+    let url = format!("{}/api/public/mirror", aezakmi_api_base());
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .ok()?;
+    let response = client.get(&url).header("User-Agent", "AEZAKMI-Pro").send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_str(&response.text().await.ok()?).ok()?;
+    let entry = json.get("mirror")?.get("camoucat")?;
+    let version = entry.get("version")?.as_str()?.to_string();
+    if let Some(wanted) = wanted_version {
+        if wanted != version {
+            return None;
+        }
+    }
+    let download_url = entry.get("url")?.as_str()?.to_string();
+    let size_mb = entry.get("size").and_then(|v| v.as_u64()).unwrap_or(0) / 1024 / 1024;
+    println!("[CAMOUFOX] зеркало aezakmi.app: v{} ({} MB)", version, size_mb);
+    Some(CamoufoxRelease { version, download_url, size_mb })
 }
 
 /// Релиз конкретной версии: ссылку на архив берём из GitHub API, потому что
@@ -590,12 +620,16 @@ async fn download_camoufox(app: tauri::AppHandle, version: Option<String>) -> Re
     let release = match version {
         Some(v) => {
             let v = v.trim_start_matches('v').to_string();
+            if let Some(mirrored) = fetch_camoufox_mirror(Some(&v)).await {
+                mirrored
+            } else {
             match fetch_camoufox_release_by_tag(&v).await {
                 Ok(r) => r,
                 Err(e) => {
                     println!("[CAMOUFOX] релиз v{} через API не получен ({}) — собираем ссылку сами", v, e);
                     camoufox_release_for_version(&v)
                 }
+            }
             }
         }
         None => match fetch_latest_camoufox_release().await {
@@ -671,6 +705,8 @@ async fn install_camoufox_release(
     let mut downloaded: u64 = 0;
     let mut last_pct: i64 = -1;
     let start_time = std::time::Instant::now();
+    let mut last_emit = std::time::Instant::now();
+    let mut last_emit_bytes: u64 = 0;
 
     let mut file = std::fs::File::create(&zip_path)
         .map_err(|e| format!("Не удалось создать файл: {}", e))?;
@@ -682,12 +718,16 @@ async fn install_camoufox_release(
         downloaded += chunk.len() as u64;
 
         let pct = ((downloaded as f64 / total_size as f64) * 100.0).min(99.0) as i64;
-        if pct != last_pct {
+        // Обновляем индикатор при смене процента и не реже раза в секунду, чтобы при медленной
+        // сети было видно, что загрузка идёт; скорость — за последний интервал, а не средняя
+        let since_emit = last_emit.elapsed().as_secs_f64();
+        if pct != last_pct || since_emit >= 1.0 {
             last_pct = pct;
             let mb = downloaded / 1024 / 1024;
             let total_mb = total_size / 1024 / 1024;
-            let elapsed = start_time.elapsed().as_secs_f64();
-            let speed_mbps = if elapsed > 0.0 { (downloaded as f64 / 1024.0 / 1024.0) / elapsed } else { 0.0 };
+            let speed_mbps = if since_emit > 0.0 { ((downloaded - last_emit_bytes) as f64 / 1024.0 / 1024.0) / since_emit } else { 0.0 };
+            last_emit = std::time::Instant::now();
+            last_emit_bytes = downloaded;
             emit(
                 "download",
                 pct,
