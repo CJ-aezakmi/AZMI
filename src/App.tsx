@@ -1,11 +1,11 @@
 import { Toaster } from '@/components/ui/sonner';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Dashboard from './pages/Dashboard';
 import LicenseModal from './components/LicenseModal';
 import SetupWizard from './components/SetupWizard';
 import AppStatusBar from './components/AppStatusBar';
-import { checkLicense, LicenseInfo } from './lib/license';
+import { checkLicense, LicenseInfo, LICENSE_CHANGED_EVENT } from './lib/license';
 import { I18nProvider, useTranslation } from '@/lib/i18n';
 
 const AppInner = () => {
@@ -16,20 +16,24 @@ const AppInner = () => {
     return localStorage.getItem('aezakmi_setup_done') === 'true';
   });
 
-  useEffect(() => {
-    const verifyLicense = async () => {
-      const licenseInfo = await checkLicense();
-      setLicense(licenseInfo);
-      setIsCheckingLicense(false);
-    };
-
-    verifyLicense();
-  }, []);
-
-  const handleLicenseActivated = async () => {
+  const verifyLicense = useCallback(async () => {
     const licenseInfo = await checkLicense();
     setLicense(licenseInfo);
-  };
+    setIsCheckingLicense(false);
+  }, []);
+
+  useEffect(() => {
+    verifyLicense();
+    // Смена ключа в настройках, отзыв устройства сервером и т.п. — перепроверяем
+    const onChange = () => { verifyLicense(); };
+    window.addEventListener(LICENSE_CHANGED_EVENT, onChange);
+    // Раз в час сверяемся с сервером: срок мог закончиться, ключ могли отозвать
+    const interval = setInterval(verifyLicense, 60 * 60_000);
+    return () => {
+      window.removeEventListener(LICENSE_CHANGED_EVENT, onChange);
+      clearInterval(interval);
+    };
+  }, [verifyLicense]);
 
   const handleSetupComplete = () => {
     setSetupDone(true);
@@ -50,7 +54,7 @@ const AppInner = () => {
     return (
       <>
         <Toaster />
-        <LicenseModal open={true} onLicenseActivated={handleLicenseActivated} />
+        <LicenseModal open={true} onLicenseActivated={verifyLicense} />
       </>
     );
   }

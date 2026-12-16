@@ -752,7 +752,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_profile,
-            validate_license_key,
+            aezakmi_api_request,
+            get_device_identity,
             check_node_installed,
             check_browsers_installed,
             download_and_run_nodejs_installer,
@@ -1011,156 +1012,120 @@ async fn check_and_install_nodejs() -> Result<String, String> {
     }
 }
 
-// Структура лицензионного ключа с сроком действия
-struct LicenseKey {
-    key: &'static str,
-    days: i64, // 0 = навсегда
+// ============================================================================
+// AEZAKMI API: лицензии, устройства и синхронизация (сервер aezakmi.app)
+// Ключи больше не зашиты в приложение: их проверяет сервер.
+// ============================================================================
+
+const AEZAKMI_API_DEFAULT_BASE: &str = "https://aezakmi.app";
+
+/// Адрес сервера. Переменная AEZAKMI_API_BASE позволяет указать локальный сервер при разработке.
+fn aezakmi_api_base() -> String {
+    std::env::var("AEZAKMI_API_BASE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| AEZAKMI_API_DEFAULT_BASE.to_string())
+        .trim_end_matches('/')
+        .to_string()
 }
 
-// Список валидных лицензионных ключей (65 штук)
-const VALID_LICENSE_KEYS: &[LicenseKey] = &[
-    // 50 ключей на 3 дня
-    LicenseKey { key: "AZMI-2025-A1B2-C3D4", days: 3 },
-    LicenseKey { key: "AZMI-2025-E5F6-G7H8", days: 3 },
-    LicenseKey { key: "AZMI-2025-I9J0-K1L2", days: 3 },
-    LicenseKey { key: "AZMI-2025-M3N4-O5P6", days: 3 },
-    LicenseKey { key: "AZMI-2025-Q7R8-S9T0", days: 3 },
-    LicenseKey { key: "AZMI-2025-U1V2-W3X4", days: 3 },
-    LicenseKey { key: "AZMI-2025-Y5Z6-A7B8", days: 3 },
-    LicenseKey { key: "AZMI-2025-C9D0-E1F2", days: 3 },
-    LicenseKey { key: "AZMI-2025-G3H4-I5J6", days: 3 },
-    LicenseKey { key: "AZMI-2025-K7L8-M9N0", days: 3 },
-    LicenseKey { key: "AZMI-2025-O1P2-Q3R4", days: 3 },
-    LicenseKey { key: "AZMI-2025-S5T6-U7V8", days: 3 },
-    LicenseKey { key: "AZMI-2025-W9X0-Y1Z2", days: 3 },
-    LicenseKey { key: "AZMI-2025-A3B4-C5D6", days: 3 },
-    LicenseKey { key: "AZMI-2025-E7F8-G9H0", days: 3 },
-    LicenseKey { key: "AZMI-2025-I1J2-K3L4", days: 3 },
-    LicenseKey { key: "AZMI-2025-M5N6-O7P8", days: 3 },
-    LicenseKey { key: "AZMI-2025-Q9R0-S1T2", days: 3 },
-    LicenseKey { key: "AZMI-2025-U3V4-W5X6", days: 3 },
-    LicenseKey { key: "AZMI-2025-Y7Z8-A9B0", days: 3 },
-    LicenseKey { key: "AZMI-2025-C1D2-E3F4", days: 3 },
-    LicenseKey { key: "AZMI-2025-G5H6-I7J8", days: 3 },
-    LicenseKey { key: "AZMI-2025-K9L0-M1N2", days: 3 },
-    LicenseKey { key: "AZMI-2025-O3P4-Q5R6", days: 3 },
-    LicenseKey { key: "AZMI-2025-S7T8-U9V0", days: 3 },
-    LicenseKey { key: "AZMI-2025-W1X2-Y3Z4", days: 3 },
-    LicenseKey { key: "AZMI-2025-A5B6-C7D8", days: 3 },
-    LicenseKey { key: "AZMI-2025-E9F0-G1H2", days: 3 },
-    LicenseKey { key: "AZMI-2025-I3J4-K5L6", days: 3 },
-    LicenseKey { key: "AZMI-2025-M7N8-O9P0", days: 3 },
-    LicenseKey { key: "AZMI-2025-Q1R2-S3T4", days: 3 },
-    LicenseKey { key: "AZMI-2025-U5V6-W7X8", days: 3 },
-    LicenseKey { key: "AZMI-2025-Y9Z0-A1B2", days: 3 },
-    LicenseKey { key: "AZMI-2025-C3D4-E5F6", days: 3 },
-    LicenseKey { key: "AZMI-2025-G7H8-I9J0", days: 3 },
-    LicenseKey { key: "AZMI-2025-K1L2-M3N4", days: 3 },
-    LicenseKey { key: "AZMI-2025-O5P6-Q7R8", days: 3 },
-    LicenseKey { key: "AZMI-2025-S9T0-U1V2", days: 3 },
-    LicenseKey { key: "AZMI-2025-W3X4-Y5Z6", days: 3 },
-    LicenseKey { key: "AZMI-2025-A7B8-C9D0", days: 3 },
-    LicenseKey { key: "AZMI-2025-E1F2-G3H4", days: 3 },
-    LicenseKey { key: "AZMI-2025-I5J6-K7L8", days: 3 },
-    LicenseKey { key: "AZMI-2025-M9N0-O1P2", days: 3 },
-    LicenseKey { key: "AZMI-2025-Q3R4-S5T6", days: 3 },
-    LicenseKey { key: "AZMI-2025-U7V8-W9X0", days: 3 },
-    LicenseKey { key: "AZMI-2025-Y1Z2-A3B4", days: 3 },
-    LicenseKey { key: "AZMI-2025-C5D6-E7F8", days: 3 },
-    LicenseKey { key: "AZMI-2025-G9H0-I1J2", days: 3 },
-    LicenseKey { key: "AZMI-2025-K3L4-M5N6", days: 3 },
-    LicenseKey { key: "AZMI-2025-O7P8-Q9R0", days: 3 },
-    
-    // 10 ключей на месяц (30 дней)
-    LicenseKey { key: "AZMI-2025-GOLD-X1Y2", days: 30 },
-    LicenseKey { key: "AZMI-2025-GOLD-Z3W4", days: 30 },
-    LicenseKey { key: "AZMI-2025-GOLD-V5U6", days: 30 },
-    LicenseKey { key: "AZMI-2025-GOLD-T7S8", days: 30 },
-    LicenseKey { key: "AZMI-2025-GOLD-R9Q0", days: 30 },
-    LicenseKey { key: "AZMI-2025-GOLD-P1O2", days: 30 },
-    LicenseKey { key: "AZMI-2025-GOLD-N3M4", days: 30 },
-    LicenseKey { key: "AZMI-2025-GOLD-L5K6", days: 30 },
-    LicenseKey { key: "AZMI-2025-GOLD-J7I8", days: 30 },
-    LicenseKey { key: "AZMI-2025-GOLD-H9G0", days: 30 },
-    
-    // 5 ключей навсегда (0 = бессрочно)
-    LicenseKey { key: "AZMI-2025-PREM-UNLM", days: 0 },
-    LicenseKey { key: "AZMI-2025-PREM-LIFE", days: 0 },
-    LicenseKey { key: "AZMI-2025-PREM-INFN", days: 0 },
-    LicenseKey { key: "AZMI-2025-PREM-FRVR", days: 0 },
-    LicenseKey { key: "AZMI-2025-PREM-ETRN", days: 0 },
-];
-
+/// Запрос к серверу AEZAKMI. Возвращает `{status, body}` при любом HTTP-коде,
+/// чтобы фронтенд различал коды ошибок сервера (key_expired, device_limit и т.д.).
+/// Ошибкой считается только отсутствие связи.
 #[tauri::command]
-fn validate_license_key(key: String) -> Result<serde_json::Value, String> {
-    use std::fs;
-    use std::path::PathBuf;
-    
-    let key_upper = key.to_uppercase();
-    
-    // Находим ключ в списке
-    let license = VALID_LICENSE_KEYS.iter().find(|k| k.key == key_upper.as_str());
-    
-    if license.is_none() {
-        return Ok(serde_json::json!({
-            "valid": false,
-            "message": "Неверный лицензионный ключ"
-        }));
-    }
-    
-    let license = license.unwrap();
-    
-    // Получаем путь к файлу с использованными ключами
-    let app_data_dir = std::env::var("APPDATA")
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_else(|_| ".".to_string());
-    
-    let used_keys_path = PathBuf::from(app_data_dir).join("aezakmi_used_keys.txt");
-    
-    // Проверяем, использовался ли ключ ранее
-    if used_keys_path.exists() {
-        if let Ok(content) = fs::read_to_string(&used_keys_path) {
-            if content.lines().any(|line| line == key_upper) {
-                return Ok(serde_json::json!({
-                    "valid": false,
-                    "message": "Этот лицензионный ключ уже был активирован"
-                }));
-            }
-        }
-    }
-    
-    // Сохраняем использованный ключ с датой активации и сроком
-    let mut keys_to_write = String::new();
-    if used_keys_path.exists() {
-        if let Ok(content) = fs::read_to_string(&used_keys_path) {
-            keys_to_write = content;
-        }
-    }
-    
-    // Формат: KEY|DAYS|TIMESTAMP
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    keys_to_write.push_str(&format!("{}|{}|{}\n", key_upper, license.days, timestamp));
-    
-    if let Err(e) = fs::write(&used_keys_path, keys_to_write) {
-        eprintln!("Failed to save used key: {}", e);
-    }
-    
-    let message = if license.days == 0 {
-        "Лицензия успешно активирована (БЕССРОЧНАЯ)".to_string()
-    } else if license.days == 30 {
-        "Лицензия успешно активирована на 30 дней".to_string()
-    } else {
-        format!("Лицензия успешно активирована на {} дня", license.days)
+async fn aezakmi_api_request(
+    method: String,
+    path: String,
+    token: Option<String>,
+    json_body: Option<serde_json::Value>,
+    app_version: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let url = format!("{}{}", aezakmi_api_base(), path);
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("HTTP клиент: {}", e))?;
+
+    let mut request = match method.to_uppercase().as_str() {
+        "GET" => client.get(&url),
+        "POST" => client.post(&url),
+        "PATCH" => client.patch(&url),
+        "DELETE" => client.delete(&url),
+        other => return Err(format!("Неподдерживаемый метод: {}", other)),
     };
-    
-    Ok(serde_json::json!({
-        "valid": true,
-        "message": message,
-        "days": license.days  // Добавляем количество дней для фронтенда!
-    }))
+    if let Some(t) = token.filter(|t| !t.is_empty()) {
+        request = request.header("Authorization", format!("Bearer {}", t));
+    }
+    let version = app_version.unwrap_or_default();
+    if !version.is_empty() {
+        request = request.header("X-App-Version", &version);
+    }
+    if let Some(body) = json_body {
+        request = request
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_string(&body).map_err(|e| format!("JSON: {}", e))?);
+    }
+
+    let response = request
+        .header("Accept", "application/json")
+        .header("User-Agent", format!("AEZAKMI/{}", if version.is_empty() { "dev" } else { &version }))
+        .send()
+        .await
+        .map_err(|e| format!("Нет связи с сервером AEZAKMI: {}", e))?;
+
+    let status = response.status().as_u16();
+    let text = response
+        .text()
+        .await
+        .map_err(|e| format!("Ошибка чтения ответа: {}", e))?;
+    let body = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_else(|_| {
+        serde_json::json!({
+            "error": "bad_response",
+            "message": format!("Сервер вернул неожиданный ответ (HTTP {})", status)
+        })
+    });
+    println!("[API] {} {} → {}", method, path, status);
+    Ok(serde_json::json!({ "status": status, "body": body }))
+}
+
+/// Стабильный идентификатор устройства для привязки ключа: случайная строка,
+/// один раз сохранённая в %LOCALAPPDATA%/AEZAKMI Pro/device_id (переживает переустановку).
+#[tauri::command]
+fn get_device_identity() -> Result<serde_json::Value, String> {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let local = std::env::var("LOCALAPPDATA").map_err(|_| "LOCALAPPDATA не найден".to_string())?;
+    let dir = std::path::PathBuf::from(local).join("AEZAKMI Pro");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать папку данных: {}", e))?;
+    let file = dir.join("device_id");
+
+    let mut id = std::fs::read_to_string(&file).map(|s| s.trim().to_string()).unwrap_or_default();
+    if id.len() < 16 {
+        // Без внешних крейтов: случайные ключи RandomState + время + pid дают достаточно энтропии
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut parts = Vec::new();
+        for i in 0..4u64 {
+            let mut hasher = RandomState::new().build_hasher();
+            hasher.write_u128(nanos);
+            hasher.write_u32(std::process::id());
+            hasher.write_u64(i);
+            parts.push(format!("{:016x}", hasher.finish()));
+        }
+        id = parts.join("").chars().take(48).collect();
+        std::fs::write(&file, &id).map_err(|e| format!("Не удалось сохранить device_id: {}", e))?;
+    }
+
+    let name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "PC".to_string());
+    let os = if cfg!(target_os = "windows") { "Windows" } else { std::env::consts::OS };
+    Ok(serde_json::json!({ "id": id, "name": name, "os": os }))
 }
 
 // Команда для проверки статуса установки

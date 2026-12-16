@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
-import { Plus, Search, Play, Edit, Copy, Trash2, Globe, Folder, Puzzle, BarChart3, Settings, Download, Upload, RefreshCw, Cookie, Smartphone, Monitor, ListChecks } from 'lucide-react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { open as shellOpen } from '@tauri-apps/plugin-shell';
+import { Plus, Search, Play, Edit, Copy, Trash2, Globe, Folder, Puzzle, BarChart3, Settings, Download, Upload, RefreshCw, Cookie, Smartphone, Monitor, ListChecks, KeyRound, Cloud, ExternalLink } from 'lucide-react';
 import { useTranslation } from '@/lib/i18n';
 import { ru } from '@/locales/ru';
 import { en } from '@/locales/en';
@@ -31,6 +32,22 @@ import {
   markCamoufoxUpdateCheck,
   type CamoufoxUpdateInfo,
 } from '@/lib/camoufox';
+import { getStoredLicense, deactivateLicense, getRemainingTime, SITE_URL, LICENSE_CHANGED_EVENT, type ServerLicense } from '@/lib/license';
+import {
+  recordChanges,
+  scheduleSync,
+  syncNow,
+  startSyncLoop,
+  mergeIncoming,
+  stripVolatile,
+  getSyncStatus,
+  isSyncEnabled,
+  setSyncEnabled,
+  resetSyncState,
+  SYNC_EVENT,
+  type IncomingItem,
+  type SyncCollection,
+} from '@/lib/sync';
 import { ProxysLogo } from '@/components/ProxysLogo';
 import { PsbLogo } from '@/components/PsbLogo';
 import { daysLeft } from '@/lib/proxys-api';
@@ -71,6 +88,14 @@ const Dashboard = () => {
   const [appAutoUpdate, setAppAutoUpdate] = useState(isAutoUpdateEnabled);
   const [funPhraseIndex, setFunPhraseIndex] = useState(0);
 
+  // Лицензия и синхронизация между устройствами
+  const [licenseInfo, setLicenseInfo] = useState<ServerLicense | null>(() => getStoredLicense()?.license ?? null);
+  const [syncStatus, setSyncStatus] = useState(getSyncStatus);
+  const [syncing, setSyncing] = useState(false);
+  /** Последнее состояние, которое уже отправлено/получено — чтобы находить локальные правки */
+  const syncSnapshot = useRef<{ profiles: Profile[]; proxies: Proxy[]; folders: string[] }>({ profiles: [], proxies: [], folders: [] });
+  const syncLoaded = useRef(false);
+
 
   // Загрузка данных из localStorage + проверка Camoufox
   useEffect(() => {
@@ -91,18 +116,26 @@ const Dashboard = () => {
         localStorage.setItem('aezakmi_profiles', JSON.stringify(migrated));
       }
     }
-    if (savedProxies) {
-      setProxies(JSON.parse(savedProxies));
-    }
+    const loadedProxies: Proxy[] = savedProxies ? JSON.parse(savedProxies) : [];
+    setProxies(loadedProxies);
+    let loadedFolders: string[];
     if (savedFolders) {
-      setFolders(JSON.parse(savedFolders));
+      loadedFolders = JSON.parse(savedFolders);
     } else {
       // Default folders based on locale
-      const defaultFolders = locale === 'en'
+      loadedFolders = locale === 'en'
         ? ['Work', 'Personal', 'Testing']
         : ['Работа', 'Личное', 'Тестовые'];
-      setFolders(defaultFolders);
     }
+    setFolders(loadedFolders);
+    // Снимок для синхронизации: всё, что уже лежало локально, считаем отправленным ранее
+    // (при первой синхронизации очередь заполнит разница со снимком сервера)
+    syncSnapshot.current = {
+      profiles: savedProfiles ? (JSON.parse(savedProfiles) as Profile[]) : [],
+      proxies: loadedProxies,
+      folders: savedFolders ? loadedFolders : [],
+    };
+    syncLoaded.current = true;
 
     // Проверяем установлен ли Camoufox и нет ли новой версии
     (async () => {
@@ -164,6 +197,88 @@ const Dashboard = () => {
   const saveFolders = (newFolders: string[]) => {
     setFolders(newFolders);
     localStorage.setItem('aezakmi_folders', JSON.stringify(newFolders));
+  };
+
+  // ─── Синхронизация между устройствами ──────────────────────────────────
+  const proxyId = (p: Proxy) => String(p.id || `${p.host}:${p.port}:${p.username || p.login || ''}`);
+
+  /** Применяет изменения с других устройств. Снимок обновляем до setState, чтобы не отправить их обратно. */
+  const applyIncoming = useCallback((collection: SyncCollection, items: IncomingItem[]) => {
+    if (collection === 'profiles') {
+      setProfiles(prev => {
+        const merged = mergeIncoming<Profile>(prev, items, p => p.id, (data, existing) => ({
+          ...(data as Profile),
+          status: existing?.status ?? 'ready',
+          lastUsed: existing?.lastUsed,
+          usageCount: existing?.usageCount,
+        }));
+        syncSnapshot.current.profiles = merged;
+        localStorage.setItem('aezakmi_profiles', JSON.stringify(merged));
+        return merged;
+      });
+    } else if (collection === 'proxies') {
+      setProxies(prev => {
+        const merged = mergeIncoming<Proxy>(prev, items, proxyId, (data, existing) => ({ ...(data as Proxy), status: existing?.status ?? 'unchecked' }));
+        syncSnapshot.current.proxies = merged;
+        localStorage.setItem('aezakmi_proxies', JSON.stringify(merged));
+        return merged;
+      });
+    } else if (collection === 'folders') {
+      setFolders(prev => {
+        const merged = mergeIncoming<{ name: string }>(prev.map(name => ({ name })), items, f => f.name, data => ({ name: String((data as any)?.name ?? '') }))
+          .map(f => f.name)
+          .filter(Boolean);
+        syncSnapshot.current.folders = merged;
+        localStorage.setItem('aezakmi_folders', JSON.stringify(merged));
+        return merged;
+      });
+    }
+  }, []);
+
+  // Любое изменение профилей/прокси/папок → в очередь и на сервер
+  useEffect(() => {
+    if (!syncLoaded.current) return;
+    const snap = syncSnapshot.current;
+    const changed = [
+      recordChanges('profiles', snap.profiles, profiles, p => p.id, p => stripVolatile(p)),
+      recordChanges('proxies', snap.proxies, proxies, proxyId, p => stripVolatile(p as Record<string, any>)),
+      recordChanges('folders', snap.folders.map(name => ({ name })), folders.map(name => ({ name })), f => f.name),
+    ].some(Boolean);
+    syncSnapshot.current = { profiles, proxies, folders };
+    if (changed) scheduleSync(applyIncoming);
+  }, [profiles, proxies, folders, applyIncoming]);
+
+  // Фоновая синхронизация и индикатор состояния
+  useEffect(() => {
+    const stop = startSyncLoop(applyIncoming);
+    const onSync = () => setSyncStatus(getSyncStatus());
+    const onLicense = () => setLicenseInfo(getStoredLicense()?.license ?? null);
+    window.addEventListener(SYNC_EVENT, onSync);
+    window.addEventListener(LICENSE_CHANGED_EVENT, onLicense);
+    return () => {
+      stop();
+      window.removeEventListener(SYNC_EVENT, onSync);
+      window.removeEventListener(LICENSE_CHANGED_EVENT, onLicense);
+    };
+  }, [applyIncoming]);
+
+  const handleSyncNow = async () => {
+    setSyncing(true);
+    try {
+      await syncNow(applyIncoming);
+      const status = getSyncStatus();
+      if (status.lastError) toast.error(status.lastError);
+      else toast.success(t('license.synced'));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleChangeKey = async () => {
+    if (!(await safeConfirm(t('license.changeKeyConfirm')))) return;
+    await syncNow(applyIncoming).catch(() => {});
+    await deactivateLicense();
+    resetSyncState();
   };
 
 
@@ -1378,6 +1493,58 @@ const Dashboard = () => {
                           ? t('camoufox.checkUpdates')
                           : t('camoufox.installButton')}
                   </Button>
+                </CardContent>
+              </Card>
+
+              <Card className="bg-white/95 backdrop-blur-sm">
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2"><KeyRound className="w-5 h-5" /> {t('license.title')}</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {licenseInfo ? (
+                    <div className="space-y-1 text-sm">
+                      <p><strong>{t('license.key')}:</strong> <code className="font-mono bg-gray-100 px-2 py-0.5 rounded">{licenseInfo.key}</code></p>
+                      <p><strong>{t('license.plan')}:</strong> {licenseInfo.plan?.name || '—'}</p>
+                      <p>
+                        <strong>{t('license.expires')}:</strong>{' '}
+                        {licenseInfo.lifetime ? t('license.lifetime') : `${licenseInfo.expiresAt ? new Date(licenseInfo.expiresAt).toLocaleString() : '—'} (${getRemainingTime(licenseInfo)})`}
+                      </p>
+                      <p><strong>{t('license.devices')}:</strong> {licenseInfo.devices} / {licenseInfo.deviceLimit}</p>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-gray-600">{t('license.offlineNotice')}</p>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" size="sm" onClick={() => shellOpen(`${SITE_URL}/dashboard/`)}>
+                      <ExternalLink className="w-4 h-4 mr-2" />{t('license.openCabinet')}
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={handleChangeKey}>
+                      <KeyRound className="w-4 h-4 mr-2" />{t('license.changeKey')}
+                    </Button>
+                  </div>
+
+                  <div className="border-t pt-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="font-medium flex items-center gap-2"><Cloud className="w-4 h-4" /> {t('license.sync')}</p>
+                        <p className="text-sm text-gray-600">{t('license.syncDesc')}</p>
+                      </div>
+                      <Checkbox
+                        checked={syncStatus.enabled}
+                        onCheckedChange={(v) => { setSyncEnabled(v === true); setSyncStatus(getSyncStatus()); if (v === true) syncNow(applyIncoming); }}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-sm text-gray-600">
+                      <span>
+                        {t('license.lastSync')}: {syncStatus.lastSyncAt ? new Date(syncStatus.lastSyncAt).toLocaleString() : t('license.never')}
+                        {syncStatus.pending > 0 && ` · ${t('license.pending', { count: String(syncStatus.pending) })}`}
+                      </span>
+                      {syncStatus.lastError && <span className="text-red-600">{syncStatus.lastError}</span>}
+                      <Button variant="outline" size="sm" onClick={handleSyncNow} disabled={syncing || !syncStatus.enabled}>
+                        <RefreshCw className={`w-4 h-4 mr-2 ${syncing ? 'animate-spin' : ''}`} />{syncing ? t('license.syncing') : t('license.syncNow')}
+                      </Button>
+                    </div>
+                  </div>
                 </CardContent>
               </Card>
 
