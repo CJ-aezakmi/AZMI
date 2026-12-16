@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ═══════════════════════════════════════════════════════════════════════
-// AEZAKMI Antidetect Browser Launcher v4.2.0
+// AEZAKMI Antidetect Browser Launcher v4.3.0
 // Engine: Camoufox (native antidetect Firefox fork)
 // Usage: node scripts/launch_playwright.cjs --payload=<base64-json>
 // ═══════════════════════════════════════════════════════════════════════
@@ -478,11 +478,14 @@ function generateFingerprintConfig(payload, browser, identity) {
   const taskbarHeight = osName === 'windows' ? 48 : (osName === 'macos' ? 25 : 0);
   const availHeight = screen.height - taskbarHeight;
 
-  // Window dimensions (slightly smaller than screen)
-  const outerWidth = screen.width;
-  const outerHeight = availHeight;
+  // Окно браузера: стандартно 1366×768 (как у большинства ноутбуков), но не больше экрана профиля
+  const wantWin = payload.windowSize || { width: 1366, height: 768 };
+  const outerWidth = Math.min(wantWin.width || 1366, screen.width);
+  const outerHeight = Math.min(wantWin.height || 768, availHeight);
   const innerWidth = outerWidth - 17; // scrollbar
   const innerHeight = outerHeight - 71; // toolbar + tabs
+  const screenX = Math.max(0, Math.floor((screen.width - outerWidth) / 2));
+  const screenY = Math.max(0, Math.floor((availHeight - outerHeight) / 2));
 
   const platform = osName === 'windows' ? 'Win32' : (osName === 'macos' ? 'MacIntel' : 'Linux x86_64');
   const oscpu = osName === 'windows' ? 'Windows NT 10.0; Win64; x64' : (osName === 'macos' ? 'Intel Mac OS X 10.15' : 'Linux x86_64');
@@ -520,8 +523,8 @@ function generateFingerprintConfig(payload, browser, identity) {
     'window.outerHeight': outerHeight,
     'window.innerWidth': innerWidth,
     'window.innerHeight': innerHeight,
-    'window.screenX': 0,
-    'window.screenY': 0,
+    'window.screenX': screenX,
+    'window.screenY': screenY,
     'window.devicePixelRatio': 1,
 
     // Locale
@@ -806,7 +809,24 @@ function writeBasePrefs(profileDir, payload) {
     'user_pref("browser.migrate.automigrate.enabled", false);',
     // Ensure we can run without issues
     'user_pref("browser.tabs.warnOnClose", false);',
-    'user_pref("browser.sessionstore.resume_from_crash", false);',
+    // Сессия профиля: cookies и вкладки переживают закрытие браузера, ничего не чистим при выходе
+    'user_pref("browser.startup.page", 3);',
+    'user_pref("browser.sessionstore.resume_from_crash", true);',
+    'user_pref("browser.sessionstore.resume_session_once", false);',
+    'user_pref("browser.sessionstore.max_resumed_crashes", -1);',
+    'user_pref("privacy.sanitize.sanitizeOnShutdown", false);',
+    'user_pref("privacy.clearOnShutdown.cookies", false);',
+    'user_pref("privacy.clearOnShutdown.history", false);',
+    'user_pref("privacy.clearOnShutdown.sessions", false);',
+    'user_pref("privacy.clearOnShutdown.offlineApps", false);',
+    'user_pref("privacy.clearOnShutdown.cache", false);',
+    'user_pref("privacy.clearOnShutdown_v2.cookiesAndStorage", false);',
+    'user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);',
+    'user_pref("privacy.clearOnShutdown_v2.browsingHistoryAndDownloads", false);',
+    'user_pref("privacy.clearOnShutdown_v2.cache", false);',
+    'user_pref("network.cookie.lifetimePolicy", 0);',
+    'user_pref("browser.sessionstore.privacy_level", 0);',
+    'user_pref("browser.sessionstore.interval", 15000);',
     // Allow unsigned extensions (needed for proxy helper extension)
     'user_pref("xpinstall.signatures.required", false);',
     'user_pref("extensions.autoDisableScopes", 0);',
@@ -1290,16 +1310,24 @@ async function launchCamoufox(payload) {
   // 6. Build launch args
   const args = ['-profile', profileDir, '-no-remote'];
 
-  // Mobile emulation: set browser window size
+  // Размер окна: мобильная эмуляция — размер устройства, иначе стандартные 1366×768 (как в отпечатке)
   if (payload.mobileEmulation && payload.mobileEmulation.enabled) {
     const mWidth = payload.mobileEmulation.width || 390;
     const mHeight = payload.mobileEmulation.height || 844;
     args.push('-width', String(mWidth), '-height', String(mHeight));
+  } else {
+    args.push('-width', String(fpConfig['window.outerWidth'] || 1366), '-height', String(fpConfig['window.outerHeight'] || 768));
   }
 
-  // Add URL if provided
+  // Домашняя страница открывается только при первом запуске профиля; дальше браузер
+  // восстанавливает вкладки прошлой сессии (browser.startup.page = 3)
   const url = payload.url || 'https://www.google.com';
-  args.push('-new-tab', url);
+  const hasSession = ['sessionstore.jsonlz4', 'sessionstore-backups'].some((name) => fs.existsSync(path.join(profileDir, name)));
+  if (!hasSession) {
+    args.push('-new-tab', url);
+  } else {
+    log('[CAMOUFOX] Восстанавливаем вкладки прошлой сессии');
+  }
 
   log('[CAMOUFOX] Exe:', exe);
   log('[CAMOUFOX] Args:', args.join(' '));
@@ -1347,7 +1375,7 @@ async function main() {
   try {
     const argv = process.argv.slice(2);
     if (argv.includes('--help') || argv.includes('-h')) {
-      log('AEZAKMI Launcher v4.2.0 (Camoufox antidetect)');
+      log('AEZAKMI Launcher v4.3.0 (Camoufox antidetect)');
       log('Usage: node launch_playwright.cjs --payload=<base64-json>');
       process.exit(0);
     }

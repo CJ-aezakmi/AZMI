@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { parseProxyLine as parseProxyText } from '@/lib/proxyParse';
+import { requireCap } from '@/lib/caps';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -365,6 +366,7 @@ const ProfileModal = ({ open, onOpenChange, onSave, profile, proxies, folders = 
                 checked={formData.mobileEnabled}
                 onCheckedChange={(checked) => {
                   const enabled = checked as boolean;
+                  if (enabled && !requireCap('mobile', t)) return;
                   setFormData({ ...formData, mobileEnabled: enabled, mobileDevice: enabled ? formData.mobileDevice : '' });
                 }}
               />

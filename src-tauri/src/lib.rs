@@ -905,7 +905,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
-            println!("[STARTUP] AEZAKMI Pro v3.6.1");
+            println!("[STARTUP] AEZAKMI Pro v3.7.0");
             
             // Camoufox скачивается и обновляется через UI; при старте подчищаем
             // старые версии, если браузер сейчас не запущен

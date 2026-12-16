@@ -2,6 +2,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Profile, LaunchConfig, SavedCard } from '@/types';
 import { checkProxy, localeForCountry, type ProxyCheckResult } from './proxyCheck';
+import { hasCap } from './caps';
 
 /**
  * Загрузка сохранённых карт из localStorage (чеклист → инструменты)
@@ -164,7 +165,7 @@ export async function launchProfile(profile: Profile) {
       proxyExitIp: proxyGeo?.ok ? proxyGeo.ip : undefined,
       proxyGeo: proxyGeo?.ok ? { lat: proxyGeo.lat, lon: proxyGeo.lon, countryCode: proxyGeo.countryCode, city: proxyGeo.city } : undefined,
       cookies: profile.cookies, // Импортированные cookies
-      savedCards: loadSavedCards(), // Карты из инструментов для автозаполнения
+      savedCards: hasCap('cards') ? loadSavedCards() : undefined, // Карты из инструментов для автозаполнения (PROFESSIONAL+)
     };
 
     // Конвертируем в JSON и base64 для передачи через Rust

@@ -656,6 +656,12 @@ export const en: TranslationKeys = {
     open: 'Open',
     fromAdmin: 'Message from support',
   },
+  caps: {
+    lockedTitle: 'Not included in your plan',
+    lockedDesc: 'This feature is available starting from the {plan} plan. You can change the plan in your account.',
+    fromPlan: 'from {plan}',
+  },
+
   license: {
     title: 'License & sync',
     key: 'Key',

@@ -25,6 +25,7 @@ import { checkForUpdates, downloadUpdate, installUpdate, UpdateInfo, setLastUpda
 import { getGate, setGate, retryGate, UPDATE_GATE_EVENT } from '@/lib/updateGate';
 import { checkProxy } from '@/lib/proxyCheck';
 import { changeProxyIp, findChangeIpUrl } from '@/lib/changeIp';
+import { hasCap, requireCap, capPlan } from '@/lib/caps';
 import {
   getCamoufoxStatus,
   checkCamoufoxUpdate,
@@ -273,7 +274,8 @@ const Dashboard = () => {
 
   // Фоновая синхронизация и индикатор состояния
   useEffect(() => {
-    const stop = startSyncLoop(applyIncoming);
+    // Синхронизация входит не во все тарифы: без возможности цикл не запускаем
+    const stop = hasCap('sync') ? startSyncLoop(applyIncoming) : () => {};
     const onSync = () => setSyncStatus(getSyncStatus());
     const onLicense = () => setLicenseInfo(getStoredLicense()?.license ?? null);
     window.addEventListener(SYNC_EVENT, onSync);
@@ -518,6 +520,7 @@ const Dashboard = () => {
 
   // Запуск выбранных
   const handleLaunchSelected = () => {
+    if (!requireCap('bulk', t)) return;
     const currentGate = getGate();
     if (currentGate.blocked) {
       toast.error(t('updateGate.blockedTitle'), { description: currentGate.reasons.join(' · ') });
@@ -531,6 +534,7 @@ const Dashboard = () => {
   const handleChangeIp = async (profile: Profile) => {
     const url = findChangeIpUrl(profile, proxies);
     if (!url || !profile.proxy) return;
+    if (!requireCap('change_ip', t)) return;
     const key = profile.id;
     setChangingIpFor(key);
     const toastId = toast.loading(t('proxies.changingIp'));
@@ -565,6 +569,7 @@ const Dashboard = () => {
   const handleChangeIpForProxy = async (index: number) => {
     const proxy = proxies[index];
     if (!proxy.changeIpUrl) return;
+    if (!requireCap('change_ip', t)) return;
     const toastId = toast.loading(t('proxies.changingIp'));
     const result = await changeProxyIp(proxy.changeIpUrl, proxy);
     if (!result.ok) {
@@ -723,6 +728,7 @@ const Dashboard = () => {
 
   // Добавление папки
   const handleAddFolder = async () => {
+    if (!requireCap('folders', t)) return;
     const folderName = await safePrompt(t('folders.promptName'));
 
     if (folderName && typeof folderName === 'string' && folderName.trim()) {
@@ -1178,6 +1184,7 @@ const Dashboard = () => {
                               className="flex-1"
                               title="Cookie Robot"
                               onClick={() => {
+                                if (!requireCap('cookie_robot', t)) return;
                                 setCookieBotProfile(profile);
                                 setIsCookieBotModalOpen(true);
                               }}
@@ -1692,7 +1699,7 @@ const Dashboard = () => {
                         <strong>{t('license.expires')}:</strong>{' '}
                         {licenseInfo.lifetime ? t('license.lifetime') : `${licenseInfo.expiresAt ? new Date(licenseInfo.expiresAt).toLocaleString() : '—'} (${getRemainingTime(licenseInfo)})`}
                       </p>
-                      <p><strong>{t('license.devices')}:</strong> {licenseInfo.devices} / {licenseInfo.deviceLimit}</p>
+                      <p><strong>{t('license.devices')}:</strong> {licenseInfo.devices} / {licenseInfo.deviceLimit === 0 ? '∞' : licenseInfo.deviceLimit}</p>
                     </div>
                   ) : (
                     <p className="text-sm text-gray-600">{t('license.offlineNotice')}</p>
@@ -1712,10 +1719,14 @@ const Dashboard = () => {
                         <p className="font-medium flex items-center gap-2"><Cloud className="w-4 h-4" /> {t('license.sync')}</p>
                         <p className="text-sm text-gray-600">{t('license.syncDesc')}</p>
                       </div>
-                      <Checkbox
-                        checked={syncStatus.enabled}
-                        onCheckedChange={(v) => { setSyncEnabled(v === true); setSyncStatus(getSyncStatus()); if (v === true) syncNow(applyIncoming); }}
-                      />
+                      {hasCap('sync') ? (
+                        <Checkbox
+                          checked={syncStatus.enabled}
+                          onCheckedChange={(v) => { setSyncEnabled(v === true); setSyncStatus(getSyncStatus()); if (v === true) syncNow(applyIncoming); }}
+                        />
+                      ) : (
+                        <Badge variant="secondary">{t('caps.fromPlan', { plan: capPlan('sync') })}</Badge>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-sm text-gray-600">
                       <span>

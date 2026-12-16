@@ -11,8 +11,11 @@ export interface ServerLicense {
   startsAt: string | null;
   expiresAt: string | null;
   secondsLeft: number | null;
+  /** 0 — без лимита */
   deviceLimit: number;
   devices: number;
+  /** Коды возможностей тарифа (см. lib/caps.ts); нет поля — без ограничений */
+  caps?: string[];
   /** Сообщение от администратора владельцу ключа */
   message?: string;
 }
