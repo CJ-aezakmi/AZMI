@@ -632,6 +632,12 @@ export const ru = {
     getKey: 'Получить ключ',
     checkingLicense: 'Проверка лицензии...',
   },
+  remote: {
+    maintenance: 'Технические работы',
+    update: 'Требуется обновление до версии {version}',
+    open: 'Открыть',
+    fromAdmin: 'Сообщение от поддержки',
+  },
   license: {
     title: 'Лицензия и синхронизация',
     key: 'Ключ',

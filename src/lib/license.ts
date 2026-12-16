@@ -13,6 +13,8 @@ export interface ServerLicense {
   secondsLeft: number | null;
   deviceLimit: number;
   devices: number;
+  /** Сообщение от администратора владельцу ключа */
+  message?: string;
 }
 
 export interface LicenseInfo extends ServerLicense {

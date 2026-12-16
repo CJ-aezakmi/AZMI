@@ -48,6 +48,7 @@ import {
   type IncomingItem,
   type SyncCollection,
 } from '@/lib/sync';
+import { getRemoteConfig, startRemoteConfigLoop, isBelowMinVersion, REMOTE_CONFIG_EVENT } from '@/lib/remoteConfig';
 import { ProxysLogo } from '@/components/ProxysLogo';
 import { PsbLogo } from '@/components/PsbLogo';
 import { daysLeft } from '@/lib/proxys-api';
@@ -95,6 +96,17 @@ const Dashboard = () => {
   /** Последнее состояние, которое уже отправлено/получено — чтобы находить локальные правки */
   const syncSnapshot = useRef<{ profiles: Profile[]; proxies: Proxy[]; folders: string[] }>({ profiles: [], proxies: [], folders: [] });
   const syncLoaded = useRef(false);
+  // Удалённая конфигурация: объявления и флаги функций меняются в админке без обновления приложения
+  const [remoteCfg, setRemoteCfg] = useState(getRemoteConfig);
+  useEffect(() => {
+    const stop = startRemoteConfigLoop();
+    const onChange = () => setRemoteCfg(getRemoteConfig());
+    window.addEventListener(REMOTE_CONFIG_EVENT, onChange);
+    return () => {
+      stop();
+      window.removeEventListener(REMOTE_CONFIG_EVENT, onChange);
+    };
+  }, []);
 
 
   // Загрузка данных из localStorage + проверка Camoufox
@@ -375,6 +387,10 @@ const Dashboard = () => {
 
   // Запуск профиля
   const handleLaunchProfile = async (profileId: string) => {
+    if (remoteCfg.maintenance.enabled) {
+      toast.error(remoteCfg.maintenance.text || t('remote.maintenance'));
+      return;
+    }
     const profile = profiles.find(p => p.id === profileId);
     if (!profile) return;
 
@@ -704,7 +720,7 @@ const Dashboard = () => {
     { id: 'checklist', label: t('nav.checklist'), icon: ListChecks },
     { id: 'statistics', label: t('nav.statistics'), icon: BarChart3 },
     { id: 'settings', label: t('nav.settings'), icon: Settings },
-  ];
+  ].filter(item => item.id !== 'checklist' || remoteCfg.features.checklist);
 
   return (
     <div className="flex h-screen bg-gray-50 relative">
@@ -869,6 +885,37 @@ const Dashboard = () => {
 
       {/* Main Content */}
       <main className="flex-1 overflow-auto relative z-10">
+        {(remoteCfg.maintenance.enabled || remoteCfg.announcement.enabled || isBelowMinVersion(remoteCfg) || licenseInfo?.message) && (
+          <div className="px-8 pt-4 space-y-2">
+            {remoteCfg.maintenance.enabled && (
+              <div className="rounded-lg border border-red-300 bg-red-50 text-red-800 px-4 py-3 text-sm">
+                <strong>{t('remote.maintenance')}.</strong> {remoteCfg.maintenance.text}
+              </div>
+            )}
+            {isBelowMinVersion(remoteCfg) && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-4 py-3 text-sm flex items-center gap-3">
+                <span className="flex-1"><strong>{t('remote.update', { version: remoteCfg.minAppVersion })}.</strong> {remoteCfg.updateMessage}</span>
+                <Button size="sm" variant="outline" onClick={() => shellOpen(`${remoteCfg.siteUrl}/dashboard/`)}>{t('remote.open')}</Button>
+              </div>
+            )}
+            {remoteCfg.announcement.enabled && remoteCfg.announcement.text && (
+              <div className={`rounded-lg border px-4 py-3 text-sm flex items-center gap-3 ${
+                remoteCfg.announcement.level === 'danger' ? 'border-red-300 bg-red-50 text-red-800'
+                : remoteCfg.announcement.level === 'warning' ? 'border-amber-300 bg-amber-50 text-amber-900'
+                : 'border-blue-300 bg-blue-50 text-blue-900'}`}>
+                <span className="flex-1">{remoteCfg.announcement.text}</span>
+                {remoteCfg.announcement.url && (
+                  <Button size="sm" variant="outline" onClick={() => shellOpen(remoteCfg.announcement.url)}>{t('remote.open')}</Button>
+                )}
+              </div>
+            )}
+            {licenseInfo?.message && (
+              <div className="rounded-lg border border-purple-300 bg-purple-50 text-purple-900 px-4 py-3 text-sm">
+                <strong>{t('remote.fromAdmin')}:</strong> {licenseInfo.message}
+              </div>
+            )}
+          </div>
+        )}
         {activeView === 'profiles' && (
           <div className="p-8">
             <div className="mb-6">
@@ -992,18 +1039,20 @@ const Dashboard = () => {
                           {camoufoxDownloading && camoufoxMode === 'install' ? t('profiles.downloading') : t('profiles.launchFox')}
                         </Button>
                         <div className="flex gap-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="flex-1"
-                            title="Cookie Robot"
-                            onClick={() => {
-                              setCookieBotProfile(profile);
-                              setIsCookieBotModalOpen(true);
-                            }}
-                          >
-                            <Cookie className="w-4 h-4" />
-                          </Button>
+                          {remoteCfg.features.cookieBot && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="flex-1"
+                              title="Cookie Robot"
+                              onClick={() => {
+                                setCookieBotProfile(profile);
+                                setIsCookieBotModalOpen(true);
+                              }}
+                            >
+                              <Cookie className="w-4 h-4" />
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="outline"
@@ -1201,20 +1250,24 @@ const Dashboard = () => {
             <div className="mb-6 flex justify-between items-center">
               <h2 className="text-2xl font-bold">{t('proxies.title')}</h2>
               <div className="flex gap-2">
-                <Button
-                  onClick={() => setIsProxysModalOpen(true)}
-                  variant="outline"
-                  className="bg-[#75C948]/10 border-2 border-[#75C948]/40 hover:border-[#75C948] hover:bg-[#75C948]/20 px-4 py-2.5 h-auto"
-                >
-                  <ProxysLogo size="md" />
-                </Button>
-                <Button
-                  onClick={() => setIsPsbModalOpen(true)}
-                  variant="outline"
-                  className="bg-[#5AA4AD]/10 border-2 border-[#5AA4AD]/40 hover:border-[#5AA4AD] hover:bg-[#5AA4AD]/20 px-4 py-2.5 h-auto"
-                >
-                  <PsbLogo size="md" />
-                </Button>
+                {remoteCfg.features.proxys && (
+                  <Button
+                    onClick={() => setIsProxysModalOpen(true)}
+                    variant="outline"
+                    className="bg-[#75C948]/10 border-2 border-[#75C948]/40 hover:border-[#75C948] hover:bg-[#75C948]/20 px-4 py-2.5 h-auto"
+                  >
+                    <ProxysLogo size="md" />
+                  </Button>
+                )}
+                {remoteCfg.features.psb && (
+                  <Button
+                    onClick={() => setIsPsbModalOpen(true)}
+                    variant="outline"
+                    className="bg-[#5AA4AD]/10 border-2 border-[#5AA4AD]/40 hover:border-[#5AA4AD] hover:bg-[#5AA4AD]/20 px-4 py-2.5 h-auto"
+                  >
+                    <PsbLogo size="md" />
+                  </Button>
+                )}
                 <Button onClick={() => setIsProxyModalOpen(true)}>
                   <Plus className="w-4 h-4 mr-2" />
                   {t('proxies.addProxy')}
@@ -1265,13 +1318,15 @@ const Dashboard = () => {
                               : t('proxies.expired')}
                           </Badge>
                         )}
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => handleTestProxy(index)}
-                        >
-                          {t('proxies.test')}
-                        </Button>
+                        {remoteCfg.features.proxyTest && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleTestProxy(index)}
+                          >
+                            {t('proxies.test')}
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="outline"

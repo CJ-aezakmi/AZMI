@@ -634,6 +634,12 @@ export const en: TranslationKeys = {
     getKey: 'Get a key',
     checkingLicense: 'Checking license...',
   },
+  remote: {
+    maintenance: 'Maintenance in progress',
+    update: 'Update to version {version} required',
+    open: 'Open',
+    fromAdmin: 'Message from support',
+  },
   license: {
     title: 'License & sync',
     key: 'Key',
