@@ -790,6 +790,22 @@ mod camoufox_version_tests {
     }
 
     #[test]
+    fn finds_camoucat_or_camoufox_exe() {
+        let dir = std::env::temp_dir().join(format!("aezakmi-exe-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("159.0-beta.48")).unwrap();
+        assert!(find_camoufox_exe(&dir).is_none());
+        std::fs::write(dir.join("159.0-beta.48").join("camoucat.exe"), b"x").unwrap();
+        let found = find_camoufox_exe(&dir).expect("camoucat.exe должен находиться");
+        assert!(found.ends_with("camoucat.exe"));
+        std::fs::write(dir.join("camoufox.exe"), b"x").unwrap();
+        assert!(find_camoufox_exe(&dir).is_some());
+        let url = camoufox_release_for_version("159.0-beta.48").download_url;
+        assert_eq!(url, "https://github.com/daijro/camoucat/releases/download/v159.0-beta.48/camoucat-159.0-beta.48-win.x86_64.zip");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn compares_versions() {
         assert!(camoufox_version_newer("159.0-beta.43", "135.0.1-beta.24"));
         assert!(camoufox_version_newer("159.0-beta.43", "159.0-beta.42"));
